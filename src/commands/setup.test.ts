@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { PLUGIN_SERVER_NAME, type GlassrayServer } from "../lib/claude-code.js";
-import { defaultPinnedName, pluginActionFor, signInTargetFor } from "./setup.js";
+import {
+  defaultPinnedName,
+  endpointServerName,
+  pluginActionFor,
+  signInTargetFor,
+} from "./setup.js";
 
 /** The production MCP endpoint. */
 const MCP_URL = "https://app.glassray.ai/api/public/mcp";
@@ -27,17 +32,35 @@ describe("pluginActionFor", () => {
 
 describe("signInTargetFor", () => {
   it("points at the plugin's server when nothing hides it", () => {
-    expect(signInTargetFor([PLUGIN])).toEqual({ name: PLUGIN_SERVER_NAME, hidesPluginServer: false });
+    expect(signInTargetFor([PLUGIN], true)).toEqual({ name: PLUGIN_SERVER_NAME, hidesPluginServer: false });
     // A pinned server has a different URL, so the plugin's stays listed.
-    expect(signInTargetFor([PLUGIN, PINNED])).toEqual({
+    expect(signInTargetFor([PLUGIN, PINNED], true)).toEqual({
       name: PLUGIN_SERVER_NAME,
       hidesPluginServer: false,
     });
   });
 
   it("points at a hand-added server with the plugin's URL, which Claude Code shows instead", () => {
-    expect(signInTargetFor([MANUAL])).toEqual({ name: "glassray-aai", hidesPluginServer: true });
-    expect(signInTargetFor([MANUAL, PINNED])).toEqual({ name: "glassray-aai", hidesPluginServer: true });
+    expect(signInTargetFor([MANUAL], true)).toEqual({ name: "glassray-aai", hidesPluginServer: true });
+    expect(signInTargetFor([MANUAL, PINNED], true)).toEqual({
+      name: "glassray-aai",
+      hidesPluginServer: true,
+    });
+  });
+
+  it("never points at the plugin's server on another deployment, where it hides nothing", () => {
+    // A server added for that deployment, bare or pinned.
+    expect(signInTargetFor([MANUAL], false)).toEqual({ name: "glassray-aai", hidesPluginServer: false });
+    expect(signInTargetFor([PINNED], false)).toEqual({ name: "glassray-acme", hidesPluginServer: false });
+    // None yet: nothing to sign in to.
+    expect(signInTargetFor([], false)).toEqual({ name: null, hidesPluginServer: false });
+  });
+});
+
+describe("endpointServerName", () => {
+  it("names a deployment's server after its host", () => {
+    expect(endpointServerName("http://localhost:3000")).toBe("glassray-localhost");
+    expect(endpointServerName("https://staging.glassray.ai")).toBe("glassray-staging-glassray-ai");
   });
 });
 

@@ -9,7 +9,7 @@
  * different query string is a different server, which is how a second server
  * pinned to another organization (`?org=`) can sit next to the plugin's.
  */
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 
 /** The marketplace the Glassray plugin is published in (a GitHub repo). */
 export const PLUGIN_MARKETPLACE_SOURCE = "glassray/agent-plugin";
@@ -90,7 +90,12 @@ export interface PluginState {
   version: string | null;
 }
 
-/** Read the Glassray plugin's state out of `claude plugin list --json`. Unreadable output counts as not installed. */
+/**
+ * Read the Glassray plugin's state out of `claude plugin list --json`. Unreadable
+ * output counts as not installed. Only an install that is active here counts: a
+ * user-scope one, or a project-scope one enabled in this project. An install
+ * that belongs to another project would be listed but give this one nothing.
+ */
 export const parsePluginList = (json: string): PluginState => {
   const absent: PluginState = { installed: false, enabled: false, version: null };
   let parsed: unknown;
@@ -104,6 +109,8 @@ export const parsePluginList = (json: string): PluginState => {
     if (!entry || typeof entry !== "object") continue;
     const rec = entry as Record<string, unknown>;
     if (rec.id !== PLUGIN_ID) continue;
+    const activeHere = rec.scope === undefined || rec.scope === "user" || rec.projectEnabled === true;
+    if (!activeHere) continue;
     return {
       installed: true,
       enabled: rec.enabled !== false,
@@ -128,28 +135,64 @@ export interface ClaudeResult {
   ok: boolean;
   stdout: string;
   stderr: string;
+  /** True when the `claude` binary itself could not be started (not installed, not on the PATH). */
+  missing: boolean;
 }
 
 /** How long one `claude` call may take. `mcp list` checks every server's health, so it can be slow. */
 const CLAUDE_TIMEOUT_MS = 120_000;
 
-/** Run `claude <args>` and capture its output. Never throws: a missing binary is `ok: false`. */
-export const runClaude = (args: string[]): ClaudeResult => {
-  const result = spawnSync("claude", args, {
-    encoding: "utf8",
-    timeout: CLAUDE_TIMEOUT_MS,
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  return {
-    ok: result.error === undefined && result.status === 0,
-    stdout: result.stdout ?? "",
-    stderr: result.stderr ?? "",
-  };
-};
+/** Characters that are safe to pass to cmd.exe unquoted. */
+const CMD_SAFE = /^[A-Za-z0-9_\-:/.@=]+$/;
 
-/** Claude Code's version line, or null when the `claude` binary is not on the PATH. */
-export const claudeCodeVersion = (): string | null => {
-  const result = runClaude(["--version"]);
+/**
+ * Quote one argument for cmd.exe. Only used on Windows, where `claude` is a
+ * `.cmd` shim that Node can only start through a shell.
+ */
+export const quoteForCmd = (arg: string): string =>
+  CMD_SAFE.test(arg) ? arg : `"${arg.replace(/"/g, '""')}"`;
+
+/**
+ * Run `claude <args>` and capture its output. Never rejects: a missing binary is
+ * `ok: false, missing: true`. Asynchronous on purpose, so a spinner keeps
+ * turning while Claude Code checks its servers.
+ */
+export const runClaude = (args: string[]): Promise<ClaudeResult> =>
+  new Promise((resolve) => {
+    const windows = process.platform === "win32";
+    const child = spawn("claude", windows ? args.map(quoteForCmd) : args, {
+      stdio: ["ignore", "pipe", "pipe"],
+      shell: windows,
+      timeout: CLAUDE_TIMEOUT_MS,
+    });
+    let stdout = "";
+    let stderr = "";
+    let settled = false;
+    /** Resolve once, whichever of `error` and `close` comes first. */
+    const settle = (result: ClaudeResult): void => {
+      if (settled) return;
+      settled = true;
+      resolve(result);
+    };
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => (stdout += chunk));
+    child.stderr.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk));
+    child.on("error", (err: NodeJS.ErrnoException) =>
+      settle({ ok: false, stdout, stderr: stderr || err.message, missing: err.code === "ENOENT" }),
+    );
+    child.on("close", (code) =>
+      // cmd.exe reports an unknown command with exit code 9009 (and 1 on some setups, with this text).
+      settle({
+        ok: code === 0,
+        stdout,
+        stderr,
+        missing: windows && (code === 9009 || /is not recognized as an internal or external command/.test(stderr)),
+      }),
+    );
+  });
+
+/** Claude Code's version number, or null when the `claude` binary cannot be started. */
+export const claudeCodeVersion = async (): Promise<string | null> => {
+  const result = await runClaude(["--version"]);
   if (!result.ok) return null;
   // `claude --version` prints `2.1.333 (Claude Code)`; keep the number.
   return result.stdout.trim().split("\n")[0]?.split(" ")[0] || "unknown";

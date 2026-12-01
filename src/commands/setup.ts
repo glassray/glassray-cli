@@ -60,9 +60,10 @@ export interface AgentState {
 /** What setup does about the plugin. */
 export type PluginAction = "install" | "update";
 
-/** Which server the person signs in to, and why that one. */
+/** Which server the person signs in to first, and why that one. */
 export interface SignInTarget {
-  name: string;
+  /** The server's name in `/mcp`; null when this deployment has no server yet. */
+  name: string | null;
   /** True when a hand-added server with the plugin's URL is shown instead of the plugin's own. */
   hidesPluginServer: boolean;
 }
@@ -72,15 +73,27 @@ export const pluginActionFor = (state: AgentState): PluginAction =>
   state.plugin.installed ? "update" : "install";
 
 /**
- * The server to sign in to in `/mcp`. A hand-added server with the bare URL
- * wins, because Claude Code shows it and hides the plugin's; otherwise it is
- * the plugin's own server.
+ * The server to sign in to in `/mcp`, among the servers for the deployment being
+ * set up. On production a hand-added server with the bare URL wins, because
+ * Claude Code shows it and hides the plugin's; otherwise it is the plugin's own.
+ * On any other deployment the plugin's server is not a candidate (it always
+ * points at production), so it is a server added for that deployment, or none.
  */
-export const signInTargetFor = (servers: GlassrayServer[]): SignInTarget => {
+export const signInTargetFor = (servers: GlassrayServer[], onProduction: boolean): SignInTarget => {
   const manual = servers.find((server) => server.kind === "manual");
-  return manual
-    ? { name: manual.name, hidesPluginServer: true }
-    : { name: PLUGIN_SERVER_NAME, hidesPluginServer: false };
+  if (onProduction) {
+    return manual
+      ? { name: manual.name, hidesPluginServer: true }
+      : { name: PLUGIN_SERVER_NAME, hidesPluginServer: false };
+  }
+  const own = manual ?? servers.find((server) => server.kind === "pinned");
+  return { name: own?.name ?? null, hidesPluginServer: false };
+};
+
+/** A name for the server of a deployment other than production: `glassray-` plus its host. */
+export const endpointServerName = (endpoint: string): string => {
+  const host = new URL(endpoint).hostname.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  return `glassray-${host || "dev"}`.slice(0, 64);
 };
 
 /** A default name for a server pinned to an organization: `glassray-` plus the end of its id. */
@@ -88,12 +101,14 @@ export const defaultPinnedName = (organizationId: string): string =>
   `glassray-${organizationId.slice(-6).toLowerCase()}`;
 
 /** Read what Claude Code has now: the plugin's state and its Glassray servers. */
-const readAgentState = (mcpUrl: string): AgentState => {
-  const plugins = runClaude(["plugin", "list", "--json"]);
-  const servers = runClaude(["mcp", "list"]);
+const readAgentState = async (mcpUrl: string): Promise<AgentState> => {
+  const [plugins, servers] = await Promise.all([
+    runClaude(["plugin", "list", "--json"]),
+    runClaude(["mcp", "list"]),
+  ]);
   if (!servers.ok) {
     throw new CliError(
-      `\`claude mcp list\` failed: ${servers.stderr.trim() || "no output"}`,
+      `\`claude mcp list\` failed: ${servers.stderr.trim() || "no output (it may have timed out)"}`,
     );
   }
   return {
@@ -111,10 +126,10 @@ const lastLine = (text: string): string =>
     .pop() ?? "no output";
 
 /** Install the plugin: add its marketplace, then the plugin. Throws when the install fails. */
-const installPlugin = (): void => {
+const installPlugin = async (): Promise<void> => {
   // Adding a marketplace that is already there can fail; the install below is the real test.
-  runClaude(["plugin", "marketplace", "add", PLUGIN_MARKETPLACE_SOURCE]);
-  const installed = runClaude(["plugin", "install", PLUGIN_ID]);
+  await runClaude(["plugin", "marketplace", "add", PLUGIN_MARKETPLACE_SOURCE]);
+  const installed = await runClaude(["plugin", "install", PLUGIN_ID]);
   if (!installed.ok) {
     throw new CliError(
       `could not install the Glassray plugin: ${lastLine(installed.stderr || installed.stdout)}`,
@@ -126,9 +141,9 @@ const installPlugin = (): void => {
 };
 
 /** Update the plugin to its latest version. Returns false when the update could not run (setup carries on). */
-const updatePlugin = (): boolean => {
-  const refreshed = runClaude(["plugin", "marketplace", "update", PLUGIN_MARKETPLACE_NAME]);
-  const updated = runClaude(["plugin", "update", PLUGIN_ID]);
+const updatePlugin = async (): Promise<boolean> => {
+  const refreshed = await runClaude(["plugin", "marketplace", "update", PLUGIN_MARKETPLACE_NAME]);
+  const updated = await runClaude(["plugin", "update", PLUGIN_ID]);
   return refreshed.ok && updated.ok;
 };
 
@@ -141,14 +156,10 @@ const promptOrgId = async (): Promise<string> => {
   }
 };
 
-/** Add a server pinned to one organization. Throws when Claude Code refuses. */
-const addPinnedServer = (name: string, url: string): void => {
-  const added = runClaude(["mcp", "add", "--transport", "http", "--scope", "user", name, url]);
-  if (!added.ok) {
-    throw new CliError(
-      `could not add the server "${name}": ${lastLine(added.stderr || added.stdout)}`,
-    );
-  }
+/** Add a server for every repo (user scope), by URL only. Returns why it failed, or null. */
+const addServer = async (name: string, url: string): Promise<string | null> => {
+  const added = await runClaude(["mcp", "add", "--transport", "http", "--scope", "user", name, url]);
+  return added.ok ? null : lastLine(added.stderr || added.stdout);
 };
 
 /** A server added during this run. */
@@ -187,11 +198,9 @@ const maybeAddPinnedServer = async (
     return null;
   }
   const name = opts.name ?? defaultPinnedName(organizationId);
-  if (!isValidServerName(name)) {
-    throw new CliError(`"${name}" is not a usable server name (letters, digits, - and _ only)`);
-  }
   const url = pinnedServerUrl(mcpUrl, organizationId);
-  addPinnedServer(name, url);
+  const failure = await addServer(name, url);
+  if (failure) throw new CliError(`could not add the server "${name}": ${failure}`);
   return { name, url, organizationId };
 };
 
@@ -223,7 +232,7 @@ const describeServer = (server: GlassrayServer): string => {
     case "pinned":
       return `${server.name}  ${dim(`pinned to ${server.organizationId}`)}`;
     case "manual":
-      return `${server.name}  ${dim("added by hand; its organization is the one you signed in to")}`;
+      return `${server.name}  ${dim("not pinned; its organization is the one you sign in to")}`;
   }
 };
 
@@ -237,15 +246,21 @@ export const cmdSetup = async (ctx: Context, args: string[]): Promise<void> => {
   const org = strFlag(values, "org");
   const name = strFlag(values, "name");
   const yes = boolFlag(values, "yes");
+  // Everything that can be refused is refused here, before Claude Code is changed.
   if (org !== undefined && !isOrgId(org)) {
     throw new CliError(`--org takes an organization id (org_…), got "${org}"`);
   }
   if (name !== undefined && org === undefined) {
     throw new CliError("--name names the server that --org adds; pass --org too");
   }
+  if (name !== undefined && !isValidServerName(name)) {
+    throw new CliError(`"${name}" is not a usable server name (letters, digits, - and _ only)`);
+  }
   const mcpUrl = `${ctx.endpoint}${MCP_PATH}`;
+  // The plugin's own server always points at production, whatever --endpoint says.
+  const onProduction = ctx.endpoint === DEFAULT_ENDPOINT;
 
-  const version = claudeCodeVersion();
+  const version = await claudeCodeVersion();
   if (version === null) {
     if (ctx.json) printData({ agent: null, mcpUrl, prompt: TRACING_PROMPT });
     else printManualSteps(mcpUrl);
@@ -256,7 +271,7 @@ export const cmdSetup = async (ctx: Context, args: string[]): Promise<void> => {
   const look = spinner("Looking at Claude Code (this checks every MCP server, so it can take a moment)");
   let before: AgentState;
   try {
-    before = readAgentState(mcpUrl);
+    before = await readAgentState(mcpUrl);
   } catch (err) {
     look.fail("could not read Claude Code's servers");
     throw err;
@@ -264,11 +279,12 @@ export const cmdSetup = async (ctx: Context, args: string[]): Promise<void> => {
   look.succeed(`Claude Code ${version}`);
 
   // A hand-added server on the plugin's URL: say so before touching anything.
-  const manual = before.servers.filter((server) => server.kind === "manual");
-  for (const server of manual) {
-    info(
-      `${bold(server.name)} is already a Glassray server here, added by hand. Claude Code shows it in place of the plugin's server.`,
-    );
+  if (onProduction) {
+    for (const server of before.servers.filter((s) => s.kind === "manual")) {
+      info(
+        `${bold(server.name)} is already a Glassray server here, added by hand. Claude Code shows it in place of the plugin's server.`,
+      );
+    }
   }
 
   // The plugin: the MCP server and the skills.
@@ -278,8 +294,8 @@ export const cmdSetup = async (ctx: Context, args: string[]): Promise<void> => {
   );
   let updateRan = true;
   try {
-    if (action === "install") installPlugin();
-    else updateRan = updatePlugin();
+    if (action === "install") await installPlugin();
+    else updateRan = await updatePlugin();
   } catch (err) {
     work.fail("the Glassray plugin was not installed");
     throw err;
@@ -294,11 +310,45 @@ export const cmdSetup = async (ctx: Context, args: string[]): Promise<void> => {
   const added = await maybeAddPinnedServer(ctx, mcpUrl, before.servers, { org, name, yes });
   if (added) success(`added ${added.name}, pinned to ${added.organizationId}`);
 
-  const after = readAgentState(mcpUrl);
-  const target = signInTargetFor(after.servers);
-  // The plugin's own server always points at production, whatever --endpoint says.
-  const customEndpoint = ctx.endpoint !== DEFAULT_ENDPOINT;
-  const noServerForEndpoint = customEndpoint && after.servers.length === 0;
+  // Off production the plugin's server is no use, so this deployment needs one of its own.
+  let endpointServer: GlassrayServer | null = null;
+  let endpointServerFailure: string | null = null;
+  if (!onProduction && before.servers.length === 0 && !added) {
+    const serverName = endpointServerName(ctx.endpoint);
+    endpointServerFailure = await addServer(serverName, mcpUrl);
+    if (!endpointServerFailure) {
+      endpointServer = { name: serverName, url: mcpUrl, kind: "manual" };
+      success(`added ${serverName} for ${ctx.endpoint}`);
+    }
+  }
+
+  // Read the result back. If that fails, the work above still happened: report it from what we know.
+  const recheck = spinner("Checking the result");
+  let after: AgentState;
+  let confirmed = true;
+  try {
+    after = await readAgentState(mcpUrl);
+    recheck.stop();
+  } catch {
+    recheck.stop();
+    confirmed = false;
+    warn("could not read Claude Code's servers again; the list below is what this run knows");
+    const known: GlassrayServer[] = [...before.servers];
+    if (action === "install" && onProduction && !known.some((s) => s.kind !== "pinned")) {
+      known.unshift({ name: PLUGIN_SERVER_NAME, url: mcpUrl, kind: "plugin" });
+    }
+    if (added) {
+      known.push({ name: added.name, url: added.url, kind: "pinned", organizationId: added.organizationId });
+    }
+    if (endpointServer) known.push(endpointServer);
+    after = { plugin: { installed: true, enabled: true, version: before.plugin.version }, servers: known };
+  }
+
+  const target = signInTargetFor(after.servers, onProduction);
+  // Every server that needs a sign-in from this run: the main one, and one just added.
+  const signIn = [target.name, added?.name].filter(
+    (value, index, all): value is string => typeof value === "string" && all.indexOf(value) === index,
+  );
 
   if (ctx.json) {
     printData({
@@ -308,7 +358,8 @@ export const cmdSetup = async (ctx: Context, args: string[]): Promise<void> => {
       plugin: { action, version: after.plugin.version, enabled: after.plugin.enabled },
       servers: after.servers,
       added,
-      signIn: noServerForEndpoint ? null : target.name,
+      signIn,
+      confirmed,
       prompt: TRACING_PROMPT,
     });
     return;
@@ -317,32 +368,42 @@ export const cmdSetup = async (ctx: Context, args: string[]): Promise<void> => {
   const lines: string[] = [
     `  ${bullet("ok")} Glassray plugin ${after.plugin.version ? dim(`v${after.plugin.version}`) : ""}`.trimEnd(),
   ];
-  if (!after.plugin.enabled) {
+  if (after.plugin.installed && !after.plugin.enabled) {
     lines.push(`    ${dim("It is disabled. Turn it on with")} claude plugin enable ${PLUGIN_ID}`);
   }
   if (after.servers.length > 0) {
-    lines.push(``, `  ${bold("Glassray servers in Claude Code")}`);
+    lines.push(``, `  ${bold(`Glassray servers in Claude Code${onProduction ? "" : ` for ${ctx.endpoint}`}`)}`);
     for (const server of after.servers) lines.push(`    ${describeServer(server)}`);
   }
-  if (target.hidesPluginServer) {
+  if (target.hidesPluginServer && target.name) {
     lines.push(
       ``,
       `  ${dim(`${target.name} uses the same URL as the plugin's server, so Claude Code lists it`)}`,
       `  ${dim(`and hides ${PLUGIN_SERVER_NAME}. To use the plugin's instead:`)} claude mcp remove ${target.name}`,
     );
   }
-  if (noServerForEndpoint) {
+  if (!onProduction) {
     lines.push(
       ``,
-      `  ${bullet("warn")} The plugin's server points at ${DEFAULT_ENDPOINT}. For ${ctx.endpoint}, add one:`,
-      `    claude mcp add --transport http glassray-dev ${mcpUrl}`,
+      `  ${dim(`The plugin's own server (${PLUGIN_SERVER_NAME}) points at ${DEFAULT_ENDPOINT}, not here.`)}`,
     );
   }
+  if (signIn.length === 0) {
+    lines.push(
+      ``,
+      `  ${bullet("warn")} No server for ${ctx.endpoint} could be added${endpointServerFailure ? ` (${endpointServerFailure})` : ""}. Add one:`,
+      `    claude mcp add --transport http --scope user ${endpointServerName(ctx.endpoint)} ${mcpUrl}`,
+    );
+  }
+  const selectWhat =
+    signIn.length === 0
+      ? cmd("the server you added")
+      : signIn.map((serverName) => cmd(serverName)).join(" and ");
   lines.push(
     ``,
     `  ${bold("Next")}`,
     `    1. Open Claude Code ${dim("(restart it if it is running)")} and run ${cmd("/mcp")}`,
-    `    2. Select ${cmd(noServerForEndpoint ? "the server you added" : target.name)} and sign in ${dim("(once per server, in your browser)")}`,
+    `    2. Select ${selectWhat} and sign in ${dim(signIn.length > 1 ? "(once for each, in your browser)" : "(once, in your browser)")}`,
     `    3. Ask it: ${cmd(TRACING_PROMPT)}`,
     ``,
     `  ${dim("No key was written anywhere. Keys are for CI:")} glassray login ${dim("then")} glassray token`,

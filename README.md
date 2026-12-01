@@ -25,8 +25,9 @@ Requires **Node 20.6+** and [Claude Code](https://claude.com/claude-code) on you
    `claude plugin marketplace add glassray/agent-plugin`, then
    `claude plugin install glassray@glassray-skills`.
 3. Optionally adds a second server pinned to another organization (see below).
-4. Prints the next steps: open Claude Code, run `/mcp`, select `plugin:glassray:glassray`, sign in
-   once in your browser, then ask **"Set up Glassray tracing for this repo."**
+4. Prints the next steps: open Claude Code, run `/mcp`, select `plugin:glassray:glassray` (and
+   the pinned server, if it added one), sign in once for each in your browser, then ask
+   **"Set up Glassray tracing for this repo."**
 
 It writes the server URL only. **No key is written anywhere**: sign-in is OAuth, in Claude Code.
 Running it again is safe; it updates the plugin and changes nothing else.
@@ -53,6 +54,13 @@ asks whether you want this; `--yes` skips the question.
 
 `setup` cannot tell which organization an unpinned server is signed in to (that lives in Claude
 Code), so it never guesses.
+
+### Another deployment
+
+With `--endpoint <url>` (or `GLASSRAY_APP_URL`) `setup` still installs the plugin for its skills,
+but the plugin's own server always points at `https://app.glassray.ai`. So it also adds a server
+for that deployment, named after its host (`glassray-localhost`), and tells you to sign in to
+that one.
 
 ## Commands
 
@@ -97,7 +105,7 @@ that repo Claude Code will show it in place of the plugin's server.
 Other environment variables: `GLASSRAY_AUTH_API` overrides the authentication-service base
 (defaults to `https://auth-api.glassray.ai`); `XDG_CONFIG_HOME` relocates the config directory;
 `GLASSRAY_NO_UPDATE_CHECK` (also honors `NO_UPDATE_NOTIFIER` and `CI`) disables the npm update
-check. `--no-telemetry` is accepted and ignored: the CLI sends no telemetry.
+check. `--no-telemetry` and `--port` are accepted and ignored, so old scripts still parse.
 
 **Output discipline.** stdout is data (JSON and cards); stderr is status. Exit codes: `0` ok,
 `1` handled failure, `2` the Glassray API was unreachable. Non-TTY sessions never prompt.

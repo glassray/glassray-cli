@@ -15,6 +15,9 @@ export const GLOBAL_OPTIONS = {
   debug: { type: "boolean" },
   // Accepted and ignored: the CLI sends no telemetry, but old scripts pass the flag.
   "no-telemetry": { type: "boolean" },
+  // Accepted and ignored: the local server it pointed at is gone. Kept so that
+  // `glassray --port 5900 start` still reaches the "retired" message for `start`.
+  port: { type: "string" },
   "api-key": { type: "string" },
 } as const satisfies ParseArgsConfig["options"];
 

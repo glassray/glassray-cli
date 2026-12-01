@@ -5,6 +5,7 @@ import {
   parseMcpList,
   parsePluginList,
   pinnedServerUrl,
+  quoteForCmd,
 } from "./claude-code.js";
 
 /** The production MCP endpoint. */
@@ -64,6 +65,16 @@ describe("parsePluginList", () => {
     expect(parsePluginList(json)).toEqual({ installed: true, enabled: false, version: "0.3.3" });
   });
 
+  it("ignores an install that belongs to another project", () => {
+    const elsewhere = { id: "glassray@glassray-skills", version: "0.3.3", enabled: true, scope: "project", projectEnabled: false };
+    expect(parsePluginList(JSON.stringify([elsewhere])).installed).toBe(false);
+    // The same install, enabled in this project, counts.
+    expect(parsePluginList(JSON.stringify([{ ...elsewhere, projectEnabled: true }])).installed).toBe(true);
+    // A user-scope install after a foreign project-scope one is found.
+    const user = { ...elsewhere, scope: "user" };
+    expect(parsePluginList(JSON.stringify([elsewhere, user])).installed).toBe(true);
+  });
+
   it("counts a missing plugin or unreadable output as not installed", () => {
     const absent = { installed: false, enabled: false, version: null };
     expect(parsePluginList("[]")).toEqual(absent);
@@ -87,5 +98,16 @@ describe("isOrgId / isValidServerName", () => {
     expect(isValidServerName("glassray acme")).toBe(false);
     expect(isValidServerName("plugin:glassray")).toBe(false);
     expect(isValidServerName("")).toBe(false);
+  });
+});
+
+describe("quoteForCmd", () => {
+  it("leaves plain arguments alone and quotes the rest for cmd.exe", () => {
+    expect(quoteForCmd("--transport")).toBe("--transport");
+    expect(quoteForCmd("glassray-acme")).toBe("glassray-acme");
+    expect(quoteForCmd("https://app.glassray.ai/api/public/mcp?org=org_01ABC")).toBe(
+      '"https://app.glassray.ai/api/public/mcp?org=org_01ABC"',
+    );
+    expect(quoteForCmd('a "b" & c')).toBe('"a ""b"" & c"');
   });
 });
