@@ -1,7 +1,7 @@
 {
   "name": "@glassray/cli",
   "version": "0.1.4",
-  "description": "The Glassray CLI: one binary for cloud setup and the local Coach experience.",
+  "description": "The Glassray CLI: one command puts Glassray into your coding agent.",
   "keywords": [
     "glassray",
     "ai-agents",
@@ -32,7 +32,6 @@
   "files": [
     "dist",
     "!dist/**/*.map",
-    "assets",
     "README.md",
     "DEVELOPMENT.md",
     "LICENSE"

@@ -10,7 +10,7 @@ export const EXIT = {
   OK: 0,
   /** A handled failure: bad input, API error, unmet precondition. */
   FAILURE: 1,
-  /** A required local dependency was unreachable (e.g. no Coach server). */
+  /** Something the command needs could not be reached (e.g. the Glassray API). */
   UNREACHABLE: 2,
 } as const;
 

@@ -1,36 +1,22 @@
 #!/usr/bin/env node
 /**
- * `glassray` — the umbrella CLI entry point. Locates the command word + global
+ * `glassray` — the CLI entry point. Locates the command word + global
  * flags with a lenient first pass (globals may sit anywhere), builds the shared
  * `Context`, and dispatches. stdout = data (JSON / cards); stderr = status.
- * Exit codes: 0 ok · 1 handled failure · 2 a dependency was unreachable.
+ * Exit codes: 0 ok · 1 handled failure · 2 the Glassray API was unreachable.
  */
 import { parseArgs } from "node:util";
 import { buildContext, GLOBAL_OPTIONS } from "./lib/context.js";
 import { CliError, EXIT } from "./lib/errors.js";
 import { errorLine, hint, setJsonMode, VERSION } from "./lib/ui.js";
-import { cmdConnect } from "./commands/connect.js";
-import { cmdDetect } from "./commands/detect.js";
-import { cmdDoctor } from "./commands/doctor.js";
 import { showLanding } from "./commands/help.js";
-import { cmdInit } from "./commands/init.js";
-import { cmdInstrument } from "./commands/instrument.js";
 import { cmdLogin } from "./commands/login.js";
 import { cmdLogout } from "./commands/logout.js";
 import { cmdMcp } from "./commands/mcp.js";
 import { cmdSetup } from "./commands/setup.js";
-import { cmdStatus } from "./commands/status.js";
 import { cmdToken } from "./commands/token.js";
-import { cmdUpgrade } from "./commands/upgrade.js";
-import { cmdVerify } from "./commands/verify.js";
 import { cmdWhoami } from "./commands/whoami.js";
-import {
-  cmdStart,
-  LOCAL_DATA_COMMANDS,
-  LOCAL_PASSTHROUGH_COMMANDS,
-  runCoachPassthrough,
-  runLocalData,
-} from "./commands/local/index.js";
+import { retiredMessage } from "./lib/retired.js";
 import type { Context } from "./lib/context.js";
 
 // A consumer closing the pipe (`| head`, `| jq -e`) is a normal end of output.
@@ -39,25 +25,17 @@ process.stdout.on("error", (err: NodeJS.ErrnoException) => {
   throw err;
 });
 
-/** A cloud/manage command handler: takes the resolved context + the args after the command word. */
+/** A command handler: takes the resolved context + the args after the command word. */
 type Handler = (ctx: Context, args: string[]) => Promise<void>;
 
-/** Dispatch table for the non-local commands. */
+/** Dispatch table: every command the CLI has. */
 const HANDLERS: Record<string, Handler> = {
+  setup: cmdSetup,
   login: cmdLogin,
   logout: cmdLogout,
   whoami: cmdWhoami,
-  setup: cmdSetup,
-  detect: cmdDetect,
-  connect: cmdConnect,
-  instrument: cmdInstrument,
-  verify: cmdVerify,
-  status: cmdStatus,
   token: cmdToken,
-  init: cmdInit,
   mcp: cmdMcp,
-  doctor: cmdDoctor,
-  upgrade: cmdUpgrade,
 };
 
 /** All global flags as CLI tokens, derived from GLOBAL_OPTIONS (one source of truth). */
@@ -134,20 +112,12 @@ const main = async (): Promise<void> => {
   const ctx = buildContext(probe.values);
   const rest = stripGlobalFlags(argv.slice(commandIndex + 1));
 
-  if (command === "start") {
-    await cmdStart(ctx, rest);
-    return;
-  }
-  if (LOCAL_DATA_COMMANDS.has(command)) {
-    await runLocalData(command, ctx, rest);
-    return;
-  }
-  if (LOCAL_PASSTHROUGH_COMMANDS.has(command)) {
-    await runCoachPassthrough(command, ctx, rest);
-    return;
-  }
-  const handler = HANDLERS[command];
+  // Own keys only: `glassray toString` must not resolve to Object.prototype.toString.
+  const handler = Object.hasOwn(HANDLERS, command) ? HANDLERS[command] : undefined;
   if (!handler) {
+    // A command this CLI used to have: say it is retired and what to use, and fail.
+    const retired = retiredMessage(command);
+    if (retired) throw new CliError(retired);
     throw new CliError(`unknown command "${command}" — run \`glassray --help\``);
   }
   await handler(ctx, rest);

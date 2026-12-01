@@ -2,8 +2,8 @@
  * `glassray login` — pair this machine with a Glassray org via the WorkOS device
  * grant, then swap the access token for a durable org API key at
  * `/api/public/setup/exchange`. `--api-key` (or `GLASSRAY_TOKEN`) skips pairing
- * for CI/headless. Also exports `ensurePaired`, the shared "make sure we have a
- * usable org key" helper the setup launcher reuses.
+ * for CI/headless. The key is for runners and scripts; an interactive coding
+ * agent signs in with OAuth and needs none (`glassray setup`).
  */
 import { getStoredCredential, resolveApiKey, setStoredCredential, type StoredCredential } from "../lib/config.js";
 import { boolFlag, parseCommand, strFlag, type Context } from "../lib/context.js";
@@ -47,7 +47,7 @@ const pickOrg = async (orgs: SetupExchangeOrgOption[]): Promise<SetupExchangeReq
   const labels = orgs.map(
     (o) => `${o.name}${o.roleSlug && o.roleSlug !== "admin" ? dim(" — needs admin") : ""}`,
   );
-  const chosen = await pick("Which organization do you want to set up?", [
+  const chosen = await pick("Which organization is this key for?", [
     ...labels,
     "Create a new organization…",
   ]);
@@ -192,7 +192,7 @@ export const cmdLogin = async (ctx: Context, args: string[]): Promise<void> => {
     `    ${dim("Endpoint")}   ${link(ctx.endpoint)}`,
     `    ${dim("Org")}        ${result.organizationId}`,
     ``,
-    `  Next: ${paintCmd("glassray setup")} to wire ingestion, or ${paintCmd("glassray status")}.`,
+    `  Next: ${paintCmd("glassray token")} prints the key for CI. An interactive agent needs no key: ${paintCmd("glassray setup")}.`,
   ]);
 };
 

@@ -1,517 +1,455 @@
 /**
- * `glassray setup` — the v3 launcher. It is NOT a terminal orchestrator: it
- * signs you in, hands the whole onboarding (GitHub · trace sources · Slack) to
- * the browser wizard, mirrors the wizard's per-step status back to the terminal,
- * and then does the one thing that must be local — wiring the SDK into your code
- * (only when the SDK path was chosen or traces were skipped) — before the verify
- * gate. Browser-only; CI uses the granular subcommands with `--api-key`.
+ * `glassray setup` — the installer. It puts Glassray into your coding agent and
+ * stops: it installs (or updates) the Glassray plugin in Claude Code, which
+ * brings the MCP server and the skills, signs you in to it (Claude Code opens
+ * your browser), and prints the sentence that starts tracing setup. Everything after that
+ * (creating the trace source, wiring the SDK, checking a trace lands) is the
+ * plugin's tracing skill, run by your agent.
+ *
+ * It writes the server URL only, never a key: sign-in is OAuth, once, in
+ * Claude Code's `/mcp`. Keys are for CI (`glassray login`, `glassray token`).
  */
-import path from "node:path";
-import { boolFlag, parseCommand, resolveTimeoutSec, strFlag, type Context } from "../lib/context.js";
-import { openBrowser } from "../lib/browser.js";
-import { detect } from "../lib/detect.js";
-import { CliError, EXIT } from "../lib/errors.js";
-import { detectEnvFile, INGEST_KEY_ENV_VAR, upsertEnvFile } from "../lib/env-file.js";
-import { connectOtlp, getConfig, getStatus, selectSetupProject } from "../lib/http.js";
-import { buildInstrumentPrompt } from "../lib/instrument-prompt.js";
-import { addMcpServer } from "../lib/mcp-config.js";
-import { pollUntil } from "../lib/poll.js";
-import { checkProjectRoot, resolveProjectDir } from "../lib/project-root.js";
-import { confirm, pick, prompt } from "../lib/prompt.js";
-import { track } from "../lib/telemetry.js";
-import type { SetupStatusResponse } from "../lib/types.js";
+import {
+  claudeCodeVersion,
+  isOrgId,
+  isValidServerName,
+  parseMcpList,
+  parsePluginList,
+  pinnedServerUrl,
+  PLUGIN_ID,
+  PLUGIN_MARKETPLACE_NAME,
+  PLUGIN_MARKETPLACE_SOURCE,
+  PLUGIN_SERVER_NAME,
+  runClaude,
+  signInToServer,
+  type GlassrayServer,
+  type PluginState,
+} from "../lib/claude-code.js";
+import { DEFAULT_ENDPOINT } from "../lib/config.js";
+import { boolFlag, parseCommand, strFlag, type Context } from "../lib/context.js";
+import { CliError } from "../lib/errors.js";
+import { confirm, prompt } from "../lib/prompt.js";
 import {
   banner,
-  bell,
-  blank,
   bold,
   bullet,
   card,
-  detail,
   dim,
+  GUIDES,
   info,
   link,
   PALETTE,
   paint,
   printData,
-  rule,
   spinner,
   success,
   warn,
 } from "../lib/ui.js";
-import { performInstrument } from "./instrument.js";
-import { ensurePaired } from "./login.js";
-import { tokenExportHint } from "./mcp.js";
 
-/** Generous budget for the human-paced browser wizard poll (30 min). Not tied to `--timeout`. */
-const ONBOARDING_WAIT_SEC = 1800;
+/** What to say to the coding agent once Glassray is connected: it starts the plugin's tracing skill. */
+export const TRACING_PROMPT = "Set up Glassray tracing for this repo.";
 
-/** True when a real trace has landed (the verify gate). */
-const tracesLanded = (s: SetupStatusResponse): boolean =>
-  s.recentTraceCount >= 1 || s.traceCount >= 1 || s.sources.some((src) => src.traceCount > 0);
+/** The path of the MCP endpoint on a Glassray deployment. */
+const MCP_PATH = "/api/public/mcp";
 
-/** A one-line live summary of the wizard's per-step progress, for the waiting spinner. */
-const liveStatusLine = (s: SetupStatusResponse): string => {
-  const mark = (ok: boolean): string => (ok ? paint("✓", PALETTE.brandBright) : dim("·"));
-  return `GitHub ${mark(s.github === "connected")}   Slack ${mark(s.slack === "connected")}   Traces ${mark(s.sources.length > 0)}`;
+/** What Claude Code has before or after setup ran. */
+export interface AgentState {
+  plugin: PluginState;
+  servers: GlassrayServer[];
+}
+
+/** What setup does about the plugin. */
+export type PluginAction = "install" | "update";
+
+/** Which server the person signs in to first, and why that one. */
+export interface SignInTarget {
+  /** The server's name in `/mcp`; null when this deployment has no server yet. */
+  name: string | null;
+  /** True when a hand-added server with the plugin's URL is shown instead of the plugin's own. */
+  hidesPluginServer: boolean;
+}
+
+/** Install the plugin when it is missing, update it when it is there. */
+export const pluginActionFor = (state: AgentState): PluginAction =>
+  state.plugin.installed ? "update" : "install";
+
+/**
+ * The server to sign in to in `/mcp`, among the servers for the deployment being
+ * set up. On production a hand-added server with the bare URL wins, because
+ * Claude Code shows it and hides the plugin's; otherwise it is the plugin's own.
+ * On any other deployment the plugin's server is not a candidate (it always
+ * points at production), so it is a server added for that deployment, or none.
+ */
+export const signInTargetFor = (servers: GlassrayServer[], onProduction: boolean): SignInTarget => {
+  const manual = servers.find((server) => server.kind === "manual");
+  if (onProduction) {
+    return manual
+      ? { name: manual.name, hidesPluginServer: true }
+      : { name: PLUGIN_SERVER_NAME, hidesPluginServer: false };
+  }
+  const own = manual ?? servers.find((server) => server.kind === "pinned");
+  return { name: own?.name ?? null, hidesPluginServer: false };
 };
 
-/** Whether any browser step has landed yet — until then we don't show the per-step breakdown. */
-const onboardingStarted = (s: SetupStatusResponse): boolean =>
-  s.github === "connected" || s.slack === "connected" || s.sources.length > 0;
+/** A name for the server of a deployment other than production: `glassray-` plus its host. */
+export const endpointServerName = (endpoint: string): string => {
+  const host = new URL(endpoint).hostname.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  return `glassray-${host || "dev"}`.slice(0, 64);
+};
 
-/** Print the completed-onboarding status as a compact, data-rich card. */
-const printOnboardingStatus = (s: SetupStatusResponse): void => {
-  const yn = (ok: boolean): string => (ok ? "connected" : "not connected");
-  const sourceLabel =
-    s.sources.length > 0
-      ? `${s.sources.length} source${s.sources.length === 1 ? "" : "s"}`
-      : s.tracePath === "none"
-        ? "skipped"
-        : "none";
+/** A default name for a server pinned to an organization: `glassray-` plus the end of its id. */
+export const defaultPinnedName = (organizationId: string): string =>
+  `glassray-${organizationId.slice(-6).toLowerCase()}`;
+
+/** Read what Claude Code has now: the plugin's state and its Glassray servers. */
+const readAgentState = async (mcpUrl: string): Promise<AgentState> => {
+  const [plugins, servers] = await Promise.all([
+    runClaude(["plugin", "list", "--json"]),
+    runClaude(["mcp", "list"]),
+  ]);
+  if (!servers.ok) {
+    throw new CliError(
+      `\`claude mcp list\` failed: ${servers.stderr.trim() || "no output (it may have timed out)"}`,
+    );
+  }
+  return {
+    plugin: parsePluginList(plugins.ok ? plugins.stdout : ""),
+    servers: parseMcpList(servers.stdout, mcpUrl),
+  };
+};
+
+/** The last non-empty line of a command's output, for an error message. */
+const lastLine = (text: string): string =>
+  text
+    .trim()
+    .split("\n")
+    .filter((line) => line.trim() !== "")
+    .pop() ?? "no output";
+
+/** Install the plugin: add its marketplace, then the plugin. Throws when the install fails. */
+const installPlugin = async (): Promise<void> => {
+  // Adding a marketplace that is already there can fail; the install below is the real test.
+  await runClaude(["plugin", "marketplace", "add", PLUGIN_MARKETPLACE_SOURCE]);
+  const installed = await runClaude(["plugin", "install", PLUGIN_ID]);
+  if (!installed.ok) {
+    throw new CliError(
+      `could not install the Glassray plugin: ${lastLine(installed.stderr || installed.stdout)}`,
+      undefined,
+      undefined,
+      `try it by hand: claude plugin marketplace add ${PLUGIN_MARKETPLACE_SOURCE} && claude plugin install ${PLUGIN_ID}`,
+    );
+  }
+};
+
+/** Update the plugin to its latest version. Returns false when the update could not run (setup carries on). */
+const updatePlugin = async (): Promise<boolean> => {
+  const refreshed = await runClaude(["plugin", "marketplace", "update", PLUGIN_MARKETPLACE_NAME]);
+  const updated = await runClaude(["plugin", "update", PLUGIN_ID]);
+  return refreshed.ok && updated.ok;
+};
+
+/** Ask for an organization id until the answer looks like one. TTY-only (the caller gates). */
+const promptOrgId = async (): Promise<string> => {
+  for (;;) {
+    const answer = await prompt("Organization id (org_…):");
+    if (isOrgId(answer)) return answer;
+    warn("that is not an organization id; it starts with org_");
+  }
+};
+
+/** Add a server for every repo (user scope), by URL only. Returns why it failed, or null. */
+const addServer = async (name: string, url: string): Promise<string | null> => {
+  const added = await runClaude(["mcp", "add", "--transport", "http", "--scope", "user", name, url]);
+  return added.ok ? null : lastLine(added.stderr || added.stdout);
+};
+
+/** A server added during this run. */
+interface AddedServer {
+  name: string;
+  url: string;
+  organizationId: string;
+}
+
+/**
+ * Work out whether to add a server pinned to another organization, and add it.
+ * `--org` says yes without asking; otherwise an interactive run is asked once.
+ * The CLI cannot tell which organization an existing bare-URL server is signed
+ * in to (that lives in Claude Code), so it asks and never guesses.
+ */
+const maybeAddPinnedServer = async (
+  ctx: Context,
+  mcpUrl: string,
+  servers: GlassrayServer[],
+  opts: { org: string | undefined; name: string | undefined; yes: boolean },
+): Promise<AddedServer | null> => {
+  let organizationId = opts.org;
+  if (organizationId === undefined) {
+    if (opts.yes || ctx.json || !process.stdin.isTTY) return null;
+    const wanted = await confirm(
+      "Do you also work in another Glassray organization and want a second server for it?",
+    );
+    if (!wanted) return null;
+    organizationId = await promptOrgId();
+  }
+  const existing = servers.find(
+    (server) => server.kind === "pinned" && server.organizationId === organizationId,
+  );
+  if (existing) {
+    info(`${existing.name} is already pinned to ${organizationId}; nothing to add`);
+    return null;
+  }
+  const name = opts.name ?? defaultPinnedName(organizationId);
+  const url = pinnedServerUrl(mcpUrl, organizationId);
+  const failure = await addServer(name, url);
+  if (failure) throw new CliError(`could not add the server "${name}": ${failure}`);
+  return { name, url, organizationId };
+};
+
+/** Bright command styling, as on the other cards. */
+const cmd = (text: string): string => bold(paint(text, PALETTE.brandBright));
+
+/** What to print when Claude Code is not installed: the same result by hand, for other agents. */
+const printManualSteps = (mcpUrl: string): void => {
   card([
-    `  ${bullet("ok")} Onboarding complete`,
-    `    ${dim("GitHub")}     ${yn(s.github === "connected")}`,
-    `    ${dim("Slack")}      ${yn(s.slack === "connected")}`,
-    `    ${dim("Traces")}     ${sourceLabel}${s.tracePath === "pull" ? " (existing provider)" : s.tracePath === "otlp" ? " (SDK)" : ""}`,
+    `  ${bullet("warn")} Claude Code was not found (no ${cmd("claude")} on your PATH).`,
+    ``,
+    `  ${bold("Codex")}`,
+    `    codex plugin marketplace add ${PLUGIN_MARKETPLACE_SOURCE}`,
+    `    codex plugin add ${PLUGIN_ID}`,
+    ``,
+    `  ${bold("Any other agent")}  ${dim("add this MCP server, then sign in when it asks")}`,
+    `    ${mcpUrl}`,
+    ``,
+    `  Then ask your agent: ${cmd(TRACING_PROMPT)}`,
+    `  ${dim("More:")} ${link(GUIDES.mcp)}`,
   ]);
 };
 
-/**
- * Make sure we're standing in the user's project before wiring anything in.
- * `setup` writes the ingest key, `.mcp.json`, and the SDK edits into the CURRENT
- * directory — so if the cwd doesn't look like a project root (home, a bare
- * shell, a Spotlight-launched terminal), ask for the directory and `chdir` into
- * it so every downstream `process.cwd()` step lands there. Non-interactive with
- * a bad cwd is a hard error — we won't silently instrument an arbitrary location.
- */
-const ensureInProject = async (interactive: boolean): Promise<void> => {
-  const cwd = process.cwd();
-  const check = checkProjectRoot(cwd);
-  if (check.ok) {
-    success(`Working in ${bold(cwd)}${check.reason ? dim(` · ${check.reason}`) : ""}`);
-    return;
-  }
-  if (!interactive) {
-    throw new CliError(
-      `Running in ${cwd}, which doesn't look like your project — no package.json / pyproject.toml and not inside a git repo. cd into your project and re-run \`glassray setup\`.`,
-      EXIT.FAILURE,
-      "not-in-project",
-    );
-  }
-  warn(`This doesn't look like a project directory: ${cwd}`);
-  detail("setup wires the SDK and writes .mcp.json here — point it at your project instead.");
-  for (;;) {
-    const answer = await prompt("Path to your project:");
-    const res = resolveProjectDir(answer);
-    if (!res.ok) {
-      warn(res.error);
-      continue;
-    }
-    // Chosen dir still doesn't look like a project — let them override, but confirm.
-    if (!res.root.ok && !(await confirm(`${res.dir} doesn't look like a project either — use it anyway?`))) {
-      continue;
-    }
-    process.chdir(res.dir);
-    success(`Working in ${bold(res.dir)}${res.root.reason ? dim(` · ${res.root.reason}`) : ""}`);
-    return;
+/** One line describing a server in the final card. */
+const describeServer = (server: GlassrayServer): string => {
+  switch (server.kind) {
+    case "plugin":
+      return `${server.name}  ${dim("the plugin's server; you choose the organization at sign-in")}`;
+    case "pinned":
+      return `${server.name}  ${dim(`pinned to ${server.organizationId}`)}`;
+    case "manual":
+      return `${server.name}  ${dim("not pinned; its organization is the one you sign in to")}`;
   }
 };
 
-/** One project as the setup surface reports it — `SetupProjectRef` + the default marker. */
-type ProjectOption = SetupStatusResponse["projects"][number];
-
-/**
- * Create a project from the terminal: ask for a name, send it to
- * `POST /v1/setup/project` (slug derived server-side, key pinned there), and
- * re-ask on a duplicate name instead of dying. TTY-only (the caller gates).
- */
-const createProjectLoop = async (ctx: Context, apiKey: string): Promise<ProjectOption> => {
-  for (;;) {
-    const name = await prompt("New project name:");
-    try {
-      const res = await selectSetupProject(ctx.endpoint, apiKey, { createName: name });
-      success(`Created project ${bold(`"${res.project.name}"`)} ${dim(`(${res.project.slug})`)}`);
-      return res.project;
-    } catch (err) {
-      if (err instanceof CliError && err.code === "project-exists") {
-        warn(err.message);
-        continue;
-      }
-      throw err;
-    }
-  }
-};
-
-/**
- * The project step's outcome: the workspace this run operates in, and whether
- * the server CONFIRMED the key is pinned there (`pinned: false` only on the
- * rollout-staggered fallback where the project endpoint doesn't exist yet — the
- * caller must then not wait for the binding to show up in status).
- */
-type ProjectChoice = { project: ProjectOption; pinned: boolean };
-
-/**
- * The project step — which workspace this setup run operates in. Runs BEFORE
- * the browser wizard so onboarding, integrations, AND the new source all land
- * in the chosen project (they're all project-owned). Branches on the key's
- * binding (`boundProjectId`): a key already pinned to a NON-default project is
- * hard-bound (the server uses that binding regardless), so we announce instead
- * of asking. Otherwise on a TTY: a numbered picker over the org's projects
- * (bound-or-default preselected, so Enter keeps the golden path) plus a
- * "create a new project" option; the choice is sent to `POST /v1/setup/project`,
- * which pins the key there. Non-interactive → the bound-or-default project,
- * no prompt, no server call. `undefined` only when the server predates the
- * projects field (rollout stagger) — the server default then applies.
- */
-const projectStep = async (
-  ctx: Context,
-  apiKey: string,
-  status: SetupStatusResponse,
-  interactive: boolean,
-): Promise<ProjectChoice | undefined> => {
-  const projects = status.projects ?? [];
-  const bound = status.boundProjectId
-    ? projects.find((p) => p.id === status.boundProjectId)
-    : undefined;
-  const defaultProject = projects.find((p) => p.isDefault) ?? projects[0];
-
-  // Key already pinned to a specific workspace (a re-run after a prior pick):
-  // the server uses that binding regardless of what we send — announce, don't ask.
-  if (bound && !bound.isDefault) {
-    info(`Setting up project ${bold(`"${bound.name}"`)} ${dim("— your key is bound here")}`);
-    return { project: bound, pinned: true };
-  }
-
-  if (!interactive || projects.length === 0) {
-    if (defaultProject) info(`Setting up project ${bold(`"${defaultProject.name}"`)}`);
-    return defaultProject ? { project: defaultProject, pinned: true } : undefined;
-  }
-
-  // Pick (bound-or-default preselected — Enter keeps it) or create a new one.
-  const preselect = bound ?? defaultProject;
-  const defaultIndex = Math.max(
-    projects.findIndex((p) => p.id === preselect?.id),
-    0,
-  );
-  // Skip the slug echo when it adds nothing (e.g. "Default (default)") — it
-  // would collide with the picker's own "(default)" marker.
-  const label = (p: ProjectOption): string =>
-    p.slug === p.name.toLowerCase() ? p.name : `${p.name} ${dim(`(${p.slug})`)}`;
-  const chosen = await pick(
-    "Which project (workspace) are you setting up?",
-    [...projects.map(label), "Create a new project…"],
-    defaultIndex,
-  );
-
-  if (chosen >= projects.length) {
-    return { project: await createProjectLoop(ctx, apiKey), pinned: true };
-  }
-
-  const picked = projects[chosen]!;
-  // Already the key's binding — nothing to change server-side.
-  if (picked.id === status.boundProjectId) {
-    info(`Setting up project ${bold(`"${picked.name}"`)}`);
-    return { project: picked, pinned: true };
-  }
-  try {
-    const res = await selectSetupProject(ctx.endpoint, apiKey, { projectId: picked.id });
-    info(`Setting up project ${bold(`"${res.project.name}"`)}`);
-    return { project: res.project, pinned: true };
-  } catch (err) {
-    // Rollout-staggered server without the project endpoint: keep the choice
-    // locally — the connect step still lands the source (and rebinds) with it.
-    if (err instanceof CliError && err.message.startsWith("HTTP 404")) {
-      info(`Setting up project ${bold(`"${picked.name}"`)}`);
-      return { project: picked, pinned: false };
-    }
-    throw err;
-  }
-};
-
-/** The `setup` command — the v3 launcher. */
+/** The `setup` command. */
 export const cmdSetup = async (ctx: Context, args: string[]): Promise<void> => {
   const { values } = parseCommand(args, {
-    "org-name": { type: "string" },
     org: { type: "string" },
-    "no-open": { type: "boolean" },
-    "prompt-only": { type: "boolean" },
-    run: { type: "boolean" },
-    "skip-instrument": { type: "boolean" },
-    timeout: { type: "string" },
+    name: { type: "string" },
+    yes: { type: "boolean", short: "y" },
+    "no-login": { type: "boolean" },
   });
-  const open = !boolFlag(values, "no-open");
-  const interactive = process.stdin.isTTY === true;
-  const verifyWaitSec = resolveTimeoutSec(values, 300);
-
-  banner("Glassray setup", "Watch your agent, catch what breaks, ship the fix.");
-  track(ctx, { phase: "setup", step: "start" });
-
-  // ── preflight ──────────────────────────────────────────────────────────────
-  const config = await getConfig(ctx.endpoint);
-  const appUrl = config.appUrl.replace(/\/+$/, "");
-  success("Connected to Glassray");
-  track(ctx, { phase: "setup", step: "preflight" });
-
-  // ── sign in (device grant → org key) ─────────────────────────────────────────
-  const cred = await ensurePaired(ctx, {
-    orgName: strFlag(values, "org-name"),
-    org: strFlag(values, "org"),
-    open,
-  });
-  success(`Signed in to ${bold(cred.orgName)}${cred.userEmail ? ` as ${dim(cred.userEmail)}` : ""}`);
-  track(ctx, { phase: "setup", step: "paired" });
-
-  // ── make sure we're in the project we're about to instrument ─────────────────
-  // Everything local below (ingest key, .mcp.json, SDK wiring) writes into the
-  // cwd — confirm it's a real project (or chdir into one) BEFORE the long browser
-  // wizard, so a wrong-directory run fails fast instead of at the very end.
-  await ensureInProject(interactive);
-  track(ctx, { phase: "setup", step: "project-dir" });
-
-  // ── project step: pick or create the workspace this run sets up ─────────────
-  // Runs BEFORE the wizard hand-off — onboarding, integrations, and the source
-  // are all project-owned, so the choice has to be pinned (key rebind) first
-  // for the wizard and the status poll to operate on the right workspace.
-  let status = await getStatus(ctx.endpoint, cred.apiKey);
-  const choice = await projectStep(ctx, cred.apiKey, status, interactive);
-  const project = choice?.project;
-  if (
-    project &&
-    choice?.pinned &&
-    status.boundProjectId !== undefined &&
-    project.id !== status.boundProjectId
-  ) {
-    // The pick moved the key's binding — every decision below (wizard needed?
-    // tracePath?) must be made against the CHOSEN workspace. Don't trust one
-    // blind re-read: a deployment whose auth layer caches the key→project
-    // resolution (per-replica, ~60s) can keep serving the OLD workspace for a
-    // short window, and deciding "already onboarded" off that stale read would
-    // skip the wizard for the wrong project. Poll until the server actually
-    // reports the new binding.
-    const spin = spinner(`Switching to project "${project.name}"…`);
-    const r = await pollUntil(
-      () => getStatus(ctx.endpoint, cred.apiKey),
-      (s) => s.boundProjectId === project.id,
-      { timeoutSec: 90, intervalSec: 3 },
-    );
-    spin.stop();
-    if (!r.satisfied) {
-      throw new CliError(
-        `the server still reports your previous workspace after switching to "${project.name}" — wait a minute and re-run \`glassray setup\` (your project choice is saved)`,
-      );
-    }
-    status = r.value;
-  } else if (project && project.id !== status.boundProjectId) {
-    // Rollout-staggered server that doesn't report `boundProjectId`: a single
-    // refresh is the best we can do.
-    status = await getStatus(ctx.endpoint, cred.apiKey);
+  const org = strFlag(values, "org");
+  const name = strFlag(values, "name");
+  const yes = boolFlag(values, "yes");
+  const noLogin = boolFlag(values, "no-login");
+  // Everything that can be refused is refused here, before Claude Code is changed.
+  if (org !== undefined && !isOrgId(org)) {
+    throw new CliError(`--org takes an organization id (org_…), got "${org}"`);
   }
-  track(ctx, { phase: "setup", step: "project" });
+  if (name !== undefined && org === undefined) {
+    throw new CliError("--name names the server that --org adds; pass --org too");
+  }
+  if (name !== undefined && !isValidServerName(name)) {
+    throw new CliError(`"${name}" is not a usable server name (letters, digits, - and _ only)`);
+  }
+  const mcpUrl = `${ctx.endpoint}${MCP_PATH}`;
+  // The plugin's own server always points at production, whatever --endpoint says.
+  const onProduction = ctx.endpoint === DEFAULT_ENDPOINT;
 
-  // ── onboarding: hand off to the browser wizard, mirror status ────────────────
-  if (!status.onboardingCompleted) {
-    // Browser-only: the wizard is a browser flow — a non-interactive session
-    // (CI / no browser) cannot drive it. Point such callers at the subcommands.
-    if (!interactive) {
-      throw new CliError(
-        "`glassray setup` needs a browser to finish first-time onboarding — there's no fully headless first run.",
-        EXIT.FAILURE,
-        "onboarding-needs-browser",
-        `Finish onboarding once where you can open a browser — run \`glassray setup\` there, or open ${appUrl} and complete it. After that CI can re-run \`glassray setup --api-key\`: it finishes locally without a browser — minting the ingest key into .env.local on the SDK path, or just verifying an existing-provider source. (\`instrument --prompt-only\` / \`verify --wait\` alone can't: neither creates a source or mints a key.) Agents on the MCP server can instead create a source with the connect_otlp_source / connect_pull_source tools (not CLI commands).`,
-      );
-    }
-    const wizardUrl = `${appUrl}/api/setup/enter?org=${encodeURIComponent(cred.organizationId)}&src=cli${project ? `&project=${encodeURIComponent(project.id)}` : ""}`;
-    blank();
-    info("Now finish setup in your browser — connect GitHub, your traces, and Slack.");
-    if (open) openBrowser(wizardUrl);
-    info(`Opening ${link(wizardUrl)}`);
-    detail("(or open that URL on any device)");
-
-    const spin = spinner("Waiting for you in the browser…");
-    const r = await pollUntil(
-      () => getStatus(ctx.endpoint, cred.apiKey),
-      (s) => s.onboardingCompleted,
-      {
-        timeoutSec: ONBOARDING_WAIT_SEC,
-        intervalSec: 3,
-        onTick: (s) =>
-          spin.update(
-            onboardingStarted(s)
-              ? `In your browser…   ${liveStatusLine(s)}`
-              : "Waiting for you to finish setup in your browser…",
-          ),
-      },
-    );
-    spin.stop();
-    if (!r.satisfied) {
-      throw new CliError(
-        "Didn't see onboarding finish in the browser. Re-run `glassray setup` once you've completed those steps.",
-      );
-    }
-    status = r.value;
-    bell(); // The browser step is done — nudge the user's attention back to the terminal.
-    printOnboardingStatus(status);
-    track(ctx, { phase: "setup", step: "onboarded" });
-  } else {
-    success("You're already onboarded — finishing up locally.");
+  const version = await claudeCodeVersion();
+  if (version === null) {
+    if (ctx.json) printData({ agent: null, mcpUrl, prompt: TRACING_PROMPT });
+    else printManualSteps(mcpUrl);
+    throw new CliError("nothing was installed: Claude Code is the agent this command sets up");
   }
 
-  // ── local SDK wiring — only when the SDK path was chosen (or traces skipped) ──
-  // A `pull` source (existing provider) needs no code change. The ingest key is
-  // minted HERE, into `.env.local`, so the terminal (not the browser) owns it —
-  // it lands where the SDK reads it and is never surfaced in the UI.
-  blank();
-  const report = detect();
-  let otlpEndpoint = `${appUrl}/api/public/otel/v1/traces`;
-  if (status.tracePath === "pull") {
-    success("You're pulling traces from an existing provider — no code change needed here.");
-  } else {
-    // tracePath is `otlp` (SDK chosen) or `none` (traces skipped) → set up push
-    // ingestion. The ingest key is minted HERE, into `.env.local`, so the
-    // terminal (not the browser) owns it. This ALWAYS runs on the SDK path —
-    // `--skip-instrument` and an already-present @glassray/tracing only gate the
-    // code-editing prompt below, NEVER the key/source (else an instrumented repo
-    // with no key/source would be a dead end). The source lands in the project
-    // chosen up top (the key is already pinned there; sending the id is a
-    // belt-and-braces echo the server validates).
-    const spin = spinner("Setting up where your traces will land…");
-    const res = await connectOtlp(ctx.endpoint, cred.apiKey, {
-      displayName: path.basename(report.cwd) || "agent",
-      ...(project ? { projectId: project.id } : {}),
-    });
-    otlpEndpoint = res.endpoint;
-    // `res.project` may be absent from a rollout-staggered server that predates
-    // the project echo — fall back to a generic message rather than crash after
-    // the source is already created (which would strand the ingest key below).
-    const landedIn = res.project ? `in project ${bold(`"${res.project.name}"`)}` : "in your project";
-    spin.succeed(
-      res.existing
-        ? `Trace ingestion ready — source already exists ${landedIn}`
-        : `Trace ingestion ready — source created ${landedIn}`,
-    );
-    if (res.ingestKey) {
-      // Show the key (it's the customer's own, on their own machine) — the CLI
-      // doesn't touch your files unless you say so.
-      blank();
-      card([
-        `  ${bullet("ok")} Here's your ingest key ${dim("— your agent sends traces with this")}`,
-        `    ${dim("Env var")}   ${INGEST_KEY_ENV_VAR}`,
-        `    ${dim("Key")}       ${res.ingestKey}`,
-        `    ${dim("Endpoint")}  ${otlpEndpoint}`,
-      ]);
-      // Offer to save it into the repo's env file — writes ONLY if you say yes.
-      const envFile = detectEnvFile(process.cwd());
-      if (envFile === null) {
-        // The only `.env.local` is git-tracked — auto-saving would commit the
-        // secret, and `.gitignore` can't un-track it. The key is shown above, so
-        // surface it instead of writing (this is the non-interactive path too).
-        warn(
-          `not auto-saving ${INGEST_KEY_ENV_VAR} — your .env.local is git-tracked (a committed secret can't be un-tracked). Run \`git rm --cached .env.local\` + gitignore it, or set ${INGEST_KEY_ENV_VAR} yourself.`,
-        );
-      } else {
-        const save = interactive ? await confirm(`Save ${INGEST_KEY_ENV_VAR} to ${envFile}?`) : true;
-        if (save) {
-          const written = upsertEnvFile(process.cwd(), INGEST_KEY_ENV_VAR, res.ingestKey, envFile);
-          success(`Saved to ${written.file} ${dim("(gitignored — your SDK reads it from here)")}`);
-        } else {
-          detail(`no problem — pop ${INGEST_KEY_ENV_VAR} into your env yourself and you're set`);
-        }
-      }
-    } else {
-      // Idempotent retry (or a source minted elsewhere): the key can't be re-shown.
-      warn(
-        `can't show the ingest key again — if ${INGEST_KEY_ENV_VAR} isn't set, rotate it in the dashboard`,
-      );
-    }
+  if (!ctx.json) banner("glassray setup", "Put Glassray into your coding agent.");
+  const look = spinner("Looking at Claude Code (this checks every MCP server, so it can take a moment)");
+  let before: AgentState;
+  try {
+    before = await readAgentState(mcpUrl);
+  } catch (err) {
+    look.fail("could not read Claude Code's servers");
+    throw err;
+  }
+  look.succeed(`Claude Code ${version}`);
 
-    // Wire the SDK into the code — independently skippable (the key is already set).
-    if (boolFlag(values, "skip-instrument")) {
+  // A hand-added server on the plugin's URL: say so before touching anything.
+  if (onProduction) {
+    for (const server of before.servers.filter((s) => s.kind === "manual")) {
       info(
-        `Skipped wiring the SDK into your code (--skip-instrument) — the ingest key is set; add @glassray/tracing yourself and read ${INGEST_KEY_ENV_VAR}.`,
+        `${bold(server.name)} is already a Glassray server here, added by hand. Claude Code shows it in place of the plugin's server.`,
       );
-    } else if (report.tracing.glassraySdk) {
-      success("Your code already sends traces with @glassray/tracing");
-    } else {
-      const prompt = buildInstrumentPrompt({
-        endpoint: otlpEndpoint,
-        ingestKeyEnvVar: INGEST_KEY_ENV_VAR,
-        detect: report,
-      });
-      await performInstrument({
-        prompt,
-        cwd: process.cwd(),
-        json: ctx.json,
-        forceRun: boolFlag(values, "run"),
-        promptOnly: boolFlag(values, "prompt-only"),
-      });
     }
   }
-  track(ctx, { phase: "setup", step: "instrumented" });
 
-  // ── register Glassray's tools in the repo (local, idempotent) ────────────────
-  const mcp = addMcpServer(process.cwd(), config.mcpUrl);
-  success(
-    mcp.changed
-      ? "Your AI assistant can now use Glassray's tools (added to .mcp.json)"
-      : "Your AI assistant already has Glassray's tools",
+  // The plugin: the MCP server and the skills.
+  const action = pluginActionFor(before);
+  const work = spinner(
+    action === "install" ? "Installing the Glassray plugin" : "Updating the Glassray plugin",
   );
-  detail(`install the Glassray skill with \`glassray init\`, and export the token: ${tokenExportHint()}`);
-  track(ctx, { phase: "setup", step: "mcp" });
-
-  // ── verify: confirm a real trace actually lands ──────────────────────────────
-  blank();
-  status = await getStatus(ctx.endpoint, cred.apiKey);
-  let verified = tracesLanded(status);
-  if (!verified) {
-    info("Last step — run your agent once so we can confirm traces are arriving.");
-    const spin = spinner("Watching for your first trace…");
-    const r = await pollUntil(() => getStatus(ctx.endpoint, cred.apiKey), tracesLanded, {
-      timeoutSec: verifyWaitSec,
-      onTick: (s, elapsed) => spin.update(`Watching for your first trace… ${s.traceCount} seen (${elapsed}s)`),
-    });
-    spin.stop();
-    status = r.value;
-    verified = r.satisfied;
+  let updateRan = true;
+  try {
+    if (action === "install") await installPlugin();
+    else updateRan = await updatePlugin();
+  } catch (err) {
+    work.fail("the Glassray plugin was not installed");
+    throw err;
   }
-  track(ctx, { phase: "setup", step: verified ? "verified" : "unverified" });
+  if (updateRan) {
+    work.succeed(action === "install" ? "Glassray plugin installed" : "Glassray plugin up to date");
+  } else {
+    work.stop();
+    warn("could not check for a newer Glassray plugin; the installed one stays");
+  }
 
-  // ── report ───────────────────────────────────────────────────────────────────
+  const added = await maybeAddPinnedServer(ctx, mcpUrl, before.servers, { org, name, yes });
+  if (added) success(`added ${added.name}, pinned to ${added.organizationId}`);
+
+  // Off production the plugin's server is no use, so this deployment needs one of its own.
+  let endpointServer: GlassrayServer | null = null;
+  let endpointServerFailure: string | null = null;
+  if (!onProduction && before.servers.length === 0 && !added) {
+    const serverName = endpointServerName(ctx.endpoint);
+    endpointServerFailure = await addServer(serverName, mcpUrl);
+    if (!endpointServerFailure) {
+      endpointServer = { name: serverName, url: mcpUrl, kind: "manual", needsSignIn: true };
+      success(`added ${serverName} for ${ctx.endpoint}`);
+    }
+  }
+
+  // Read the result back. If that fails, the work above still happened: report it from what we know.
+  const recheck = spinner("Checking the result");
+  let after: AgentState;
+  let confirmed = true;
+  try {
+    after = await readAgentState(mcpUrl);
+    recheck.stop();
+  } catch {
+    recheck.stop();
+    confirmed = false;
+    warn("could not read Claude Code's servers again; the list below is what this run knows");
+    const known: GlassrayServer[] = [...before.servers];
+    if (action === "install" && onProduction && !known.some((s) => s.kind !== "pinned")) {
+      known.unshift({ name: PLUGIN_SERVER_NAME, url: mcpUrl, kind: "plugin", needsSignIn: true });
+    }
+    if (added) {
+      known.push({
+        name: added.name,
+        url: added.url,
+        kind: "pinned",
+        organizationId: added.organizationId,
+        needsSignIn: true,
+      });
+    }
+    if (endpointServer) known.push(endpointServer);
+    after = { plugin: { installed: true, enabled: true, version: before.plugin.version }, servers: known };
+  }
+
+  const target = signInTargetFor(after.servers, onProduction);
+  // Every server this run cares about that nobody has signed in to yet: the main
+  // one, and one just added. A server Claude Code already has a sign-in for is left alone.
+  const alreadySignedIn = (serverName: string): boolean =>
+    after.servers.some((server) => server.name === serverName && !server.needsSignIn);
+  const signIn = [target.name, added?.name].filter(
+    (value, index, all): value is string =>
+      typeof value === "string" && all.indexOf(value) === index && !alreadySignedIn(value),
+  );
+
+  // Sign in for them: Claude Code opens the browser and waits. Only with a person
+  // at the terminal; a script gets the steps (and the command) instead.
+  const signedIn: string[] = [];
+  const interactive = process.stdin.isTTY === true && process.stdout.isTTY === true;
+  if (!noLogin && !ctx.json && interactive) {
+    for (const serverName of signIn) {
+      info(`Opening your browser to sign in to ${bold(serverName)}…`);
+      if (await signInToServer(serverName)) {
+        signedIn.push(serverName);
+        success(`signed in to ${serverName}`);
+      } else {
+        warn(`the sign-in to ${serverName} did not finish; you can do it later (see below)`);
+      }
+    }
+  }
+  const stillToSignIn = signIn.filter((serverName) => !signedIn.includes(serverName));
+
   if (ctx.json) {
     printData({
-      organizationId: cred.organizationId,
-      orgName: cred.orgName,
-      verified,
-      onboardingCompleted: status.onboardingCompleted,
-      tracePath: status.tracePath,
-      sources: status.sources.length,
-      traceCount: status.traceCount,
-      github: status.github,
-      slack: status.slack,
-      mcpRegistered: true,
+      agent: "claude-code",
+      agentVersion: version,
+      mcpUrl,
+      plugin: { action, version: after.plugin.version, enabled: after.plugin.enabled },
+      servers: after.servers,
+      added,
+      signIn: stillToSignIn,
+      signedIn,
+      confirmed,
+      prompt: TRACING_PROMPT,
     });
-    if (!verified) {
-      throw new CliError(
-        "Almost there — no traces have arrived yet. Run your agent, then `glassray verify --wait`.",
-      );
-    }
     return;
   }
 
-  card([
-    rule(verified ? "You're all set" : "One step left"),
-    ``,
-    `  ${bullet(verified ? "ok" : "warn")} ${verified ? "Traces are arriving — Glassray is watching your agent" : "No traces have arrived yet"}`,
-    `    ${dim("Account")}    ${cred.orgName}`,
-    `    ${dim("Traces")}     ${status.traceCount} received · ${status.sources.length} source${status.sources.length === 1 ? "" : "s"}`,
-    `    ${dim("GitHub")}     ${status.github === "connected" ? "connected" : "not connected"}   ${dim("Slack")} ${status.slack === "connected" ? "connected" : "not connected"}`,
-    ``,
-    verified
-      ? `  Review the changes, commit, and get back to building — you won't need the dashboard.`
-      : `  Run your agent, then ${bold(paint("glassray verify --wait", PALETTE.brandBright))} to confirm it's flowing.`,
-  ]);
-
-  if (!verified) {
-    throw new CliError("Almost there — run your agent, then `glassray verify --wait`.");
+  const lines: string[] = [
+    `  ${bullet("ok")} Glassray plugin ${after.plugin.version ? dim(`v${after.plugin.version}`) : ""}`.trimEnd(),
+  ];
+  if (after.plugin.installed && !after.plugin.enabled) {
+    lines.push(`    ${dim("It is disabled. Turn it on with")} claude plugin enable ${PLUGIN_ID}`);
   }
+  if (after.servers.length > 0) {
+    lines.push(``, `  ${bold(`Glassray servers in Claude Code${onProduction ? "" : ` for ${ctx.endpoint}`}`)}`);
+    for (const server of after.servers) lines.push(`    ${describeServer(server)}`);
+  }
+  if (target.hidesPluginServer && target.name) {
+    lines.push(
+      ``,
+      `  ${dim(`${target.name} uses the same URL as the plugin's server, so Claude Code lists it`)}`,
+      `  ${dim(`and hides ${PLUGIN_SERVER_NAME}. To use the plugin's instead:`)} claude mcp remove ${target.name}`,
+    );
+  }
+  if (!onProduction) {
+    lines.push(
+      ``,
+      `  ${dim(`The plugin's own server (${PLUGIN_SERVER_NAME}) points at ${DEFAULT_ENDPOINT}, not here.`)}`,
+    );
+  }
+  if (!onProduction && target.name === null) {
+    lines.push(
+      ``,
+      `  ${bullet("warn")} No server for ${ctx.endpoint} could be added${endpointServerFailure ? ` (${endpointServerFailure})` : ""}. Add one:`,
+      `    claude mcp add --transport http --scope user ${endpointServerName(ctx.endpoint)} ${mcpUrl}`,
+    );
+  }
+  lines.push(``, `  ${bold("Next")}`);
+  if (stillToSignIn.length === 0 && target.name !== null) {
+    // Signed in, now or on an earlier run: nothing left but to use it.
+    lines.push(
+      `    1. Open Claude Code ${dim("(restart it if it is running)")}`,
+      `    2. Ask it: ${cmd(TRACING_PROMPT)}`,
+    );
+  } else {
+    const selectWhat =
+      stillToSignIn.length === 0
+        ? cmd("the server you added")
+        : stillToSignIn.map((serverName) => cmd(serverName)).join(" and ");
+    lines.push(
+      `    1. Open Claude Code ${dim("(restart it if it is running)")} and run ${cmd("/mcp")}`,
+      `    2. Select ${selectWhat} and sign in ${dim(stillToSignIn.length > 1 ? "(once for each, in your browser)" : "(once, in your browser)")}`,
+    );
+    for (const serverName of stillToSignIn) {
+      lines.push(`       ${dim("or sign in from here:")} claude mcp login ${serverName}`);
+    }
+    lines.push(`    3. Ask it: ${cmd(TRACING_PROMPT)}`);
+  }
+  lines.push(
+    ``,
+    `  ${dim("No key was written anywhere. Keys are for CI:")} glassray login ${dim("then")} glassray token`,
+  );
+  card(lines);
 };
