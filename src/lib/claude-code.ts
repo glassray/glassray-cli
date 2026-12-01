@@ -44,10 +44,15 @@ export interface GlassrayServer {
   kind: GlassrayServerKind;
   /** The pinned organization id, for `kind: "pinned"`. */
   organizationId?: string;
+  /** True when Claude Code reports that nobody has signed in to this server yet. */
+  needsSignIn: boolean;
 }
 
 /** One line of `claude mcp list`: `<name>: <url> (HTTP) - <status>`. The name may itself contain colons. */
-const MCP_LIST_LINE = /^(.+?): (https?:\/\/\S+) \((?:HTTP|SSE)\)/;
+const MCP_LIST_LINE = /^(.+?): (https?:\/\/\S+) \((?:HTTP|SSE)\)(.*)$/;
+
+/** The status text `claude mcp list` shows for a server nobody has signed in to. */
+const NEEDS_SIGN_IN = /needs authentication/i;
 
 /** Origin + path of a URL, without a trailing slash, query or fragment; null when it is not a URL. */
 const endpointOf = (url: string): string | null => {
@@ -69,15 +74,16 @@ export const parseMcpList = (output: string, mcpUrl: string): GlassrayServer[] =
     const name = match[1]!;
     const url = match[2]!;
     if (endpointOf(url) !== target) continue;
+    const needsSignIn = NEEDS_SIGN_IN.test(match[3] ?? "");
     if (name.startsWith("plugin:")) {
-      servers.push({ name, url, kind: "plugin" });
+      servers.push({ name, url, kind: "plugin", needsSignIn });
       continue;
     }
     const org = new URL(url).searchParams.get(ORG_PIN_PARAM);
     servers.push(
       org && isOrgId(org)
-        ? { name, url, kind: "pinned", organizationId: org }
-        : { name, url, kind: "manual" },
+        ? { name, url, kind: "pinned", organizationId: org, needsSignIn }
+        : { name, url, kind: "manual", needsSignIn },
     );
   }
   return servers;
@@ -188,6 +194,23 @@ export const runClaude = (args: string[]): Promise<ClaudeResult> =>
         missing: windows && (code === 9009 || /is not recognized as an internal or external command/.test(stderr)),
       }),
     );
+  });
+
+/**
+ * Run `claude mcp login <server>` attached to this terminal: Claude Code opens
+ * the browser for the sign-in and waits for it to come back. Resolves true when
+ * the sign-in completed. Never rejects.
+ */
+export const signInToServer = (serverName: string): Promise<boolean> =>
+  new Promise((resolve) => {
+    const windows = process.platform === "win32";
+    const args = ["mcp", "login", serverName];
+    const child = spawn("claude", windows ? args.map(quoteForCmd) : args, {
+      stdio: "inherit",
+      shell: windows,
+    });
+    child.on("error", () => resolve(false));
+    child.on("close", (code) => resolve(code === 0));
   });
 
 /** Claude Code's version number, or null when the `claude` binary cannot be started. */

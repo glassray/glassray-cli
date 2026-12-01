@@ -10,15 +10,26 @@ import {
 /** The production MCP endpoint. */
 const MCP_URL = "https://app.glassray.ai/api/public/mcp";
 /** The plugin's own server. */
-const PLUGIN: GlassrayServer = { name: PLUGIN_SERVER_NAME, url: MCP_URL, kind: "plugin" };
+const PLUGIN: GlassrayServer = {
+  name: PLUGIN_SERVER_NAME,
+  url: MCP_URL,
+  kind: "plugin",
+  needsSignIn: true,
+};
 /** A server someone added by hand with the same URL. */
-const MANUAL: GlassrayServer = { name: "glassray-aai", url: MCP_URL, kind: "manual" };
+const MANUAL: GlassrayServer = {
+  name: "glassray-aai",
+  url: MCP_URL,
+  kind: "manual",
+  needsSignIn: true,
+};
 /** A server pinned to another organization. */
 const PINNED: GlassrayServer = {
   name: "glassray-acme",
   url: `${MCP_URL}?org=org_01ABC`,
   kind: "pinned",
   organizationId: "org_01ABC",
+  needsSignIn: true,
 };
 
 describe("pluginActionFor", () => {

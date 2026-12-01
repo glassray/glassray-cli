@@ -25,9 +25,15 @@ Requires **Node 20.6+** and [Claude Code](https://claude.com/claude-code) on you
    `claude plugin marketplace add glassray/agent-plugin`, then
    `claude plugin install glassray@glassray-skills`.
 3. Optionally adds a second server pinned to another organization (see below).
-4. Prints the next steps: open Claude Code, run `/mcp`, select `plugin:glassray:glassray` (and
-   the pinned server, if it added one), sign in once for each in your browser, then ask
-   **"Set up Glassray tracing for this repo."**
+4. Signs you in: it runs `claude mcp login plugin:glassray:glassray`, so your browser opens on
+   Glassray's sign-in. Sign in or sign up, pick the organization and the project, and you are
+   done. It does the same for a pinned server it just added, and skips any server you are
+   already signed in to.
+5. Prints the last step: open Claude Code and ask **"Set up Glassray tracing for this repo."**
+
+The sign-in only runs with a person at the terminal. In a script, with `--json`, or with
+`--no-login`, `setup` prints the steps instead: `/mcp` in Claude Code, or
+`claude mcp login <server>`.
 
 It writes the server URL only. **No key is written anywhere**: sign-in is OAuth, in Claude Code.
 Running it again is safe; it updates the plugin and changes nothing else.
@@ -69,6 +75,7 @@ glassray setup                 Install or update the Glassray plugin in Claude C
         --org <id>             Also add a server pinned to that organization
         --name <name>          The name of that server (default: glassray-<end of the id>)
         --yes                  Do not ask questions
+        --no-login             Do not open the browser to sign in; print the steps instead
 
 glassray login / logout        Pair this machine and store an org key, or clear it
 glassray whoami                Which org and user the stored key resolves to

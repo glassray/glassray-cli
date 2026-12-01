@@ -1,8 +1,8 @@
 /**
  * `glassray setup` — the installer. It puts Glassray into your coding agent and
  * stops: it installs (or updates) the Glassray plugin in Claude Code, which
- * brings the MCP server and the skills, tells you which server to sign in to,
- * and prints the sentence that starts tracing setup. Everything after that
+ * brings the MCP server and the skills, signs you in to it (Claude Code opens
+ * your browser), and prints the sentence that starts tracing setup. Everything after that
  * (creating the trace source, wiring the SDK, checking a trace lands) is the
  * plugin's tracing skill, run by your agent.
  *
@@ -21,6 +21,7 @@ import {
   PLUGIN_MARKETPLACE_SOURCE,
   PLUGIN_SERVER_NAME,
   runClaude,
+  signInToServer,
   type GlassrayServer,
   type PluginState,
 } from "../lib/claude-code.js";
@@ -242,10 +243,12 @@ export const cmdSetup = async (ctx: Context, args: string[]): Promise<void> => {
     org: { type: "string" },
     name: { type: "string" },
     yes: { type: "boolean", short: "y" },
+    "no-login": { type: "boolean" },
   });
   const org = strFlag(values, "org");
   const name = strFlag(values, "name");
   const yes = boolFlag(values, "yes");
+  const noLogin = boolFlag(values, "no-login");
   // Everything that can be refused is refused here, before Claude Code is changed.
   if (org !== undefined && !isOrgId(org)) {
     throw new CliError(`--org takes an organization id (org_…), got "${org}"`);
@@ -317,7 +320,7 @@ export const cmdSetup = async (ctx: Context, args: string[]): Promise<void> => {
     const serverName = endpointServerName(ctx.endpoint);
     endpointServerFailure = await addServer(serverName, mcpUrl);
     if (!endpointServerFailure) {
-      endpointServer = { name: serverName, url: mcpUrl, kind: "manual" };
+      endpointServer = { name: serverName, url: mcpUrl, kind: "manual", needsSignIn: true };
       success(`added ${serverName} for ${ctx.endpoint}`);
     }
   }
@@ -335,20 +338,47 @@ export const cmdSetup = async (ctx: Context, args: string[]): Promise<void> => {
     warn("could not read Claude Code's servers again; the list below is what this run knows");
     const known: GlassrayServer[] = [...before.servers];
     if (action === "install" && onProduction && !known.some((s) => s.kind !== "pinned")) {
-      known.unshift({ name: PLUGIN_SERVER_NAME, url: mcpUrl, kind: "plugin" });
+      known.unshift({ name: PLUGIN_SERVER_NAME, url: mcpUrl, kind: "plugin", needsSignIn: true });
     }
     if (added) {
-      known.push({ name: added.name, url: added.url, kind: "pinned", organizationId: added.organizationId });
+      known.push({
+        name: added.name,
+        url: added.url,
+        kind: "pinned",
+        organizationId: added.organizationId,
+        needsSignIn: true,
+      });
     }
     if (endpointServer) known.push(endpointServer);
     after = { plugin: { installed: true, enabled: true, version: before.plugin.version }, servers: known };
   }
 
   const target = signInTargetFor(after.servers, onProduction);
-  // Every server that needs a sign-in from this run: the main one, and one just added.
+  // Every server this run cares about that nobody has signed in to yet: the main
+  // one, and one just added. A server Claude Code already has a sign-in for is left alone.
+  const alreadySignedIn = (serverName: string): boolean =>
+    after.servers.some((server) => server.name === serverName && !server.needsSignIn);
   const signIn = [target.name, added?.name].filter(
-    (value, index, all): value is string => typeof value === "string" && all.indexOf(value) === index,
+    (value, index, all): value is string =>
+      typeof value === "string" && all.indexOf(value) === index && !alreadySignedIn(value),
   );
+
+  // Sign in for them: Claude Code opens the browser and waits. Only with a person
+  // at the terminal; a script gets the steps (and the command) instead.
+  const signedIn: string[] = [];
+  const interactive = process.stdin.isTTY === true && process.stdout.isTTY === true;
+  if (!noLogin && !ctx.json && interactive) {
+    for (const serverName of signIn) {
+      info(`Opening your browser to sign in to ${bold(serverName)}…`);
+      if (await signInToServer(serverName)) {
+        signedIn.push(serverName);
+        success(`signed in to ${serverName}`);
+      } else {
+        warn(`the sign-in to ${serverName} did not finish; you can do it later (see below)`);
+      }
+    }
+  }
+  const stillToSignIn = signIn.filter((serverName) => !signedIn.includes(serverName));
 
   if (ctx.json) {
     printData({
@@ -358,7 +388,8 @@ export const cmdSetup = async (ctx: Context, args: string[]): Promise<void> => {
       plugin: { action, version: after.plugin.version, enabled: after.plugin.enabled },
       servers: after.servers,
       added,
-      signIn,
+      signIn: stillToSignIn,
+      signedIn,
       confirmed,
       prompt: TRACING_PROMPT,
     });
@@ -388,23 +419,35 @@ export const cmdSetup = async (ctx: Context, args: string[]): Promise<void> => {
       `  ${dim(`The plugin's own server (${PLUGIN_SERVER_NAME}) points at ${DEFAULT_ENDPOINT}, not here.`)}`,
     );
   }
-  if (signIn.length === 0) {
+  if (!onProduction && target.name === null) {
     lines.push(
       ``,
       `  ${bullet("warn")} No server for ${ctx.endpoint} could be added${endpointServerFailure ? ` (${endpointServerFailure})` : ""}. Add one:`,
       `    claude mcp add --transport http --scope user ${endpointServerName(ctx.endpoint)} ${mcpUrl}`,
     );
   }
-  const selectWhat =
-    signIn.length === 0
-      ? cmd("the server you added")
-      : signIn.map((serverName) => cmd(serverName)).join(" and ");
+  lines.push(``, `  ${bold("Next")}`);
+  if (stillToSignIn.length === 0 && target.name !== null) {
+    // Signed in, now or on an earlier run: nothing left but to use it.
+    lines.push(
+      `    1. Open Claude Code ${dim("(restart it if it is running)")}`,
+      `    2. Ask it: ${cmd(TRACING_PROMPT)}`,
+    );
+  } else {
+    const selectWhat =
+      stillToSignIn.length === 0
+        ? cmd("the server you added")
+        : stillToSignIn.map((serverName) => cmd(serverName)).join(" and ");
+    lines.push(
+      `    1. Open Claude Code ${dim("(restart it if it is running)")} and run ${cmd("/mcp")}`,
+      `    2. Select ${selectWhat} and sign in ${dim(stillToSignIn.length > 1 ? "(once for each, in your browser)" : "(once, in your browser)")}`,
+    );
+    for (const serverName of stillToSignIn) {
+      lines.push(`       ${dim("or sign in from here:")} claude mcp login ${serverName}`);
+    }
+    lines.push(`    3. Ask it: ${cmd(TRACING_PROMPT)}`);
+  }
   lines.push(
-    ``,
-    `  ${bold("Next")}`,
-    `    1. Open Claude Code ${dim("(restart it if it is running)")} and run ${cmd("/mcp")}`,
-    `    2. Select ${selectWhat} and sign in ${dim(signIn.length > 1 ? "(once for each, in your browser)" : "(once, in your browser)")}`,
-    `    3. Ask it: ${cmd(TRACING_PROMPT)}`,
     ``,
     `  ${dim("No key was written anywhere. Keys are for CI:")} glassray login ${dim("then")} glassray token`,
   );

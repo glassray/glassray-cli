@@ -23,12 +23,13 @@ describe("parseMcpList", () => {
       "local-thing: npx -y some-server - ✔ Connected",
     ].join("\n");
     expect(parseMcpList(output, MCP_URL)).toEqual([
-      { name: "plugin:glassray:glassray", url: MCP_URL, kind: "plugin" },
+      { name: "plugin:glassray:glassray", url: MCP_URL, kind: "plugin", needsSignIn: true },
       {
         name: "glassray-acme",
         url: `${MCP_URL}?org=org_01ABC`,
         kind: "pinned",
         organizationId: "org_01ABC",
+        needsSignIn: false,
       },
     ]);
   });
@@ -36,7 +37,7 @@ describe("parseMcpList", () => {
   it("calls a bare-URL server manual, since its organization is not in the URL", () => {
     const output = "glassray-aai: https://app.glassray.ai/api/public/mcp (HTTP) - ! Needs authentication";
     expect(parseMcpList(output, MCP_URL)).toEqual([
-      { name: "glassray-aai", url: MCP_URL, kind: "manual" },
+      { name: "glassray-aai", url: MCP_URL, kind: "manual", needsSignIn: true },
     ]);
   });
 
