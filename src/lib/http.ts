@@ -8,15 +8,11 @@
  */
 import { CliError, EXIT } from "./errors.js";
 import type {
-  ConnectOtlpRequest,
-  ConnectOtlpResponse,
   DeviceAuthResponse,
   DeviceTokenResponse,
   SetupConfigResponse,
   SetupExchangeRequest,
   SetupExchangeResponse,
-  SetupProjectRequest,
-  SetupProjectResponse,
   SetupStatusResponse,
 } from "./types.js";
 
@@ -102,36 +98,10 @@ export const exchange = (
     body: JSON.stringify(body),
   });
 
-/** `GET /api/public/v1/setup/status` — the aggregate the CLI polls (bearer = org key). */
+/** `GET /api/public/v1/setup/status` — which org a key resolves to (bearer = org key). */
 export const getStatus = (endpoint: string, apiKey: string): Promise<SetupStatusResponse> =>
   requestJson<SetupStatusResponse>(`${endpoint}/api/public/v1/setup/status`, {
     headers: { authorization: `Bearer ${apiKey}` },
-    authHint: ORG_KEY_HINT,
-  });
-
-/** `POST /api/public/v1/setup/connect/otlp` — create a push (OTLP/SDK) trace source. */
-export const connectOtlp = (
-  endpoint: string,
-  apiKey: string,
-  body: ConnectOtlpRequest,
-): Promise<ConnectOtlpResponse> =>
-  requestJson<ConnectOtlpResponse>(`${endpoint}/api/public/v1/setup/connect/otlp`, {
-    method: "POST",
-    headers: authJsonHeaders(apiKey),
-    body: JSON.stringify(body),
-    authHint: ORG_KEY_HINT,
-  });
-
-/** `POST /api/public/v1/setup/project` — pick or create the setup run's project (pins the org key there). */
-export const selectSetupProject = (
-  endpoint: string,
-  apiKey: string,
-  body: SetupProjectRequest,
-): Promise<SetupProjectResponse> =>
-  requestJson<SetupProjectResponse>(`${endpoint}/api/public/v1/setup/project`, {
-    method: "POST",
-    headers: authJsonHeaders(apiKey),
-    body: JSON.stringify(body),
     authHint: ORG_KEY_HINT,
   });
 

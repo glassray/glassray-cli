@@ -1,5 +1,5 @@
 /**
- * glassray CLI branding kit — zero-dependency, ported from the Coach CLI's
+ * glassray CLI branding kit — zero-dependency, ported from an earlier CLI's
  * `bin/ui.mjs` (converted to TypeScript). Owns everything human-facing: terminal
  * color-capability detection (truecolor → 256 → 16 → plain, honoring NO_COLOR /
  * FORCE_COLOR / dumb / pipes), the brand palette, the pixel-exact Glassray mark,
@@ -60,7 +60,7 @@ interface PaletteEntry {
 /** One palette entry factory. */
 const entry = (hex: string, ansi16: string): PaletteEntry => ({ hex, ansi16 });
 
-/** The brand palette, mapped from the product tokens (parity with Coach). */
+/** The brand palette, mapped from the product tokens. */
 export const PALETTE = {
   /** Forest green — ok-states and the mark's base. */
   brand: entry("#166534", "32"),
@@ -217,8 +217,7 @@ export const banner = (title: string, tagline?: string): void => {
 export const GUIDES = {
   setup: "https://glassray.ai/docs/cli/setup",
   cli: "https://glassray.ai/docs/cli/reference",
-  coach: "https://glassray.ai/docs/coach/overview",
-  quickstart: "https://glassray.ai/docs/coach/quickstart",
+  mcp: "https://glassray.ai/docs/mcp-server",
   github: "https://github.com/glassray/glassray-cli",
 } as const;
 

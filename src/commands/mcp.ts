@@ -1,7 +1,8 @@
 /**
- * `glassray mcp add|remove [client]` — register (or remove) the Glassray remote
- * MCP server in `.mcp.json`, so the customer's Claude keeps the cloud tool
- * surface after setup. The bearer header references `${GLASSRAY_TOKEN}` (env
+ * `glassray mcp add|remove [client]` — register (or remove) a key-authenticated
+ * Glassray MCP server in `.mcp.json`: the route for CI and headless agents (an
+ * interactive agent uses `glassray setup` and OAuth instead). The bearer
+ * header references `${GLASSRAY_TOKEN}` (env
  * expansion) — never the raw key — so `.mcp.json` stays safe to commit.
  */
 import { resolveApiKey } from "../lib/config.js";

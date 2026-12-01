@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { boolFlag, parseCommand, resolveTimeoutSec, strFlag } from "./context.js";
+import { boolFlag, parseCommand, strFlag } from "./context.js";
 import { CliError } from "./errors.js";
 
 describe("parseCommand", () => {
@@ -20,23 +20,5 @@ describe("parseCommand", () => {
     const { values } = parseCommand(["--run"], { run: { type: "boolean" } });
     expect(boolFlag(values, "run")).toBe(true);
     expect(boolFlag(values, "missing")).toBe(false);
-  });
-});
-
-describe("resolveTimeoutSec", () => {
-  it("uses the default when --timeout is absent", () => {
-    expect(resolveTimeoutSec(parseCommand([], {}).values, 300)).toBe(300);
-  });
-
-  it("reads a valid --timeout", () => {
-    const opts = { timeout: { type: "string" } } as const;
-    expect(resolveTimeoutSec(parseCommand(["--timeout", "60"], opts).values, 300)).toBe(60);
-  });
-
-  it("throws on a non-numeric --timeout instead of a silent NaN deadline", () => {
-    const opts = { timeout: { type: "string" } } as const;
-    expect(() => resolveTimeoutSec(parseCommand(["--timeout", "3m"], opts).values, 300)).toThrow(
-      CliError,
-    );
   });
 });

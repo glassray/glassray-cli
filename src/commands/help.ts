@@ -1,7 +1,6 @@
 /**
  * The branded landing screen — what bare `glassray` and `glassray --help` print:
- * the mark, the command reference, and the guide links. Ported in spirit from
- * `coach/bin/landing.mjs`, retargeted to the umbrella CLI's command surface.
+ * the mark, the command reference, and the guide links.
  */
 import {
   bold,
@@ -22,41 +21,20 @@ import {
 /** The command reference, grouped the way people use it. */
 const COMMAND_SECTIONS: { title: string; note?: string; rows: [string, string][] }[] = [
   {
-    title: "SET UP (cloud)",
+    title: "SET UP",
     rows: [
-      ["setup", "One-shot: pair · connect · instrument · verify (the orchestrator)"],
-      ["login / logout", "Pair this machine with your Glassray org (device grant)"],
-      ["detect", "Inspect this repo: framework, tracing, provider keys"],
-      ["connect <target>", "Open its dashboard page — otlp · langsmith · langfuse · posthog · slack · github"],
-      ["instrument", "Wire the SDK + tags (runs `claude -p`, or --prompt-only)"],
-      ["verify", "The exit gate: poll until a real trace lands"],
-      ["status / whoami", "Account aggregate · who the key resolves to"],
+      ["setup", "Install the Glassray plugin (MCP server + skills) into Claude Code"],
+      ["setup --org <id>", "Also add a second server pinned to another organization"],
     ],
   },
   {
-    title: "LOCAL COACH",
-    note: "start runs the local server · data verbs print JSON verbatim (:5899)",
+    title: "KEYS",
+    note: "for CI and headless agents; an interactive agent signs in with OAuth instead",
     rows: [
-      ["start", "Run the local Coach server (installs @glassray/coach on demand)"],
-      ["traces", "list · get <id> · tail"],
-      ["flows / evals", "list · get · create · update · delete · run · audit · discover"],
-      ["deviations", "list · get <id> · resolve <id> · discover"],
-      ["deviations discover", "Find recurring failures across recent traces (alias: discovery run)"],
-      ["experiments", "list · get <id>"],
-      ["fix <deviationId>", "Generate a fix doc for your coding agent"],
-      ["runs · stats · usage", "Background runs · store rollups · LLM spend"],
-      ["pull / push / check", "glassray.yaml round-trip · the CI gate (via @glassray/coach)"],
-      ["run / compare / link", "Label a run · A/B two labels · link a cloud project"],
-    ],
-  },
-  {
-    title: "MANAGE",
-    rows: [
-      ["init", "Install the agent skill (.claude/ + .agents/)"],
-      ["mcp add|remove", "Register the cloud MCP server in .mcp.json (token via ${GLASSRAY_TOKEN})"],
+      ["login / logout", "Pair this machine with your Glassray org and store an org key"],
+      ["whoami", "Who and which org the stored key resolves to"],
       ["token", "Print the stored org key — export GLASSRAY_TOKEN=\"$(glassray token)\""],
-      ["doctor", "Local + cloud health checks"],
-      ["upgrade", "How to self-update"],
+      ["mcp add|remove", "A key-authenticated server in .mcp.json (Bearer ${GLASSRAY_TOKEN})"],
     ],
   },
 ];
@@ -72,11 +50,11 @@ export const renderLanding = (width: number = process.stdout.columns ?? 80): str
 
   if (wide) {
     const mark = renderMark(MODE_OUT);
-    const right = ["", `${bold("g l a s s r a y")}   ${dim(`v${VERSION}`)}`, "", "The self-improving AI-agent platform CLI.", "", ""];
+    const right = ["", `${bold("g l a s s r a y")}   ${dim(`v${VERSION}`)}`, "", "Put Glassray into your coding agent.", "", ""];
     for (let i = 0; i < mark.length; i += 1) out.push(`  ${mark[i]}      ${right[i] ?? ""}`.trimEnd());
   } else {
     out.push(`  ${compactBrand()}`);
-    out.push("  The self-improving AI-agent platform CLI.");
+    out.push("  Put Glassray into your coding agent.");
   }
   out.push("");
 
@@ -90,10 +68,10 @@ export const renderLanding = (width: number = process.stdout.columns ?? 80): str
   out.push(`  ${heading("LEARN")}`);
   out.push(`    ${"Setup guide".padEnd(cellWidth)}  ${link(GUIDES.setup)}`);
   out.push(`    ${"CLI reference".padEnd(cellWidth)}  ${link(GUIDES.cli)}`);
-  out.push(`    ${"Local Coach".padEnd(cellWidth)}  ${link(GUIDES.coach)}`);
+  out.push(`    ${"Agent plugin".padEnd(cellWidth)}  ${link(GUIDES.mcp)}`);
   out.push(`    ${"Source".padEnd(cellWidth)}  ${link(GUIDES.github)}`);
   out.push("");
-  out.push(`  Run ${bold(paint("glassray <command> --help", PALETTE.brandBright))} for flags, or ${bold(paint("glassray setup", PALETTE.brandBright))} to begin.`);
+  out.push(`  Run ${bold(paint("glassray setup", PALETTE.brandBright))} to begin.`);
 
   const notice = readUpdateNotice();
   if (notice) {

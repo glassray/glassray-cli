@@ -1,6 +1,6 @@
 /**
- * `.mcp.json` management — registers (or removes) the Glassray remote MCP server
- * so the customer's AI clients keep the 28-tool cloud surface after setup. Merges
+ * `.mcp.json` management — registers (or removes) a key-authenticated Glassray
+ * MCP server, the route for CI and headless agents. Merges
  * into an existing file without disturbing other servers. Also reports which AI
  * clients are present in the repo (`.claude/`, `.cursor/`).
  *
