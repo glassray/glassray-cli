@@ -83,7 +83,15 @@ export const runDeviceAuth = async (
       throw new CliError("device code expired before approval");
     }
     await sleep(interval);
-    const token = await pollDeviceToken(authApi, config.clientId, auth.device_code);
+    let token: Awaited<ReturnType<typeof pollDeviceToken>>;
+    try {
+      token = await pollDeviceToken(authApi, config.clientId, auth.device_code);
+    } catch (err) {
+      // A caller may carry on after this (setup falls back to asking for an id),
+      // so the spinner must not keep drawing over what comes next.
+      spin.fail(`${pairing ? "pairing" : "the sign-in"} could not be checked`);
+      throw err;
+    }
 
     if (typeof token.access_token === "string") {
       spin.succeed(`approved${token.user?.email ? ` as ${token.user.email}` : ""}`);

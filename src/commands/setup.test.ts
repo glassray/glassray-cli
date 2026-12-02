@@ -105,12 +105,12 @@ describe("pinnedNameWithId", () => {
 });
 
 describe("parseOrgChoices", () => {
-  it("reads the organizations, and uses the id where a name is missing", () => {
+  it("reads the organizations, with an empty name where one is missing", () => {
     expect(
       parseOrgChoices({ orgs: [{ id: "org_a1", name: "Acme", roleSlug: "admin" }, { id: "org_b2" }] }),
     ).toEqual([
       { id: "org_a1", name: "Acme" },
-      { id: "org_b2", name: "org_b2" },
+      { id: "org_b2", name: "" },
     ]);
     expect(parseOrgChoices({ orgs: [] })).toEqual([]);
   });

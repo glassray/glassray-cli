@@ -29,7 +29,7 @@ import { DEFAULT_ENDPOINT } from "../lib/config.js";
 import { boolFlag, parseCommand, strFlag, type Context } from "../lib/context.js";
 import { CliError } from "../lib/errors.js";
 import { runDeviceAuth } from "../lib/device-auth.js";
-import { getConfig, getOrgs, orgListAvailable } from "../lib/http.js";
+import { getConfig, getOrgs, orgListSupport } from "../lib/http.js";
 import { confirm, pick, prompt } from "../lib/prompt.js";
 import {
   banner,
@@ -126,7 +126,7 @@ export const parseOrgChoices = (body: unknown): OrgChoice[] | null => {
   const choices: OrgChoice[] = [];
   for (const org of orgs as Array<{ id?: unknown; name?: unknown }>) {
     if (typeof org?.id !== "string" || !isOrgId(org.id)) return null;
-    choices.push({ id: org.id, name: typeof org.name === "string" && org.name ? org.name : org.id });
+    choices.push({ id: org.id, name: typeof org.name === "string" ? org.name : "" });
   }
   return choices;
 };
@@ -140,7 +140,8 @@ export interface OrgChoice {
 /** One line per organization for the picker: its name, its id, and whether a server is already pinned to it. */
 export const orgPickerLabels = (orgs: OrgChoice[], pinnedIds: string[]): string[] =>
   orgs.map(
-    (org) => `${org.name}  (${org.id})${pinnedIds.includes(org.id) ? "  already has a server" : ""}`,
+    (org) =>
+      `${org.name || "(no name)"}  (${org.id})${pinnedIds.includes(org.id) ? "  already has a server" : ""}`,
   );
 
 /** Read what Claude Code has now: the plugin's state and its Glassray servers. */
@@ -221,13 +222,22 @@ const chooseOrg = async (
   servers: GlassrayServer[],
   noLogin: boolean,
 ): Promise<OrgChoice | null> => {
-  // Checked before any sign-in, so nobody signs in for a list that cannot come.
-  if (noLogin || !(await orgListAvailable(ctx.endpoint))) return promptOrgIdWithHint();
+  if (noLogin) return promptOrgIdWithHint();
+  // Asked before any sign-in, so nobody signs in for a list that cannot come.
+  const asking = spinner("Checking whether your organizations can be listed here");
+  const support = await orgListSupport(ctx.endpoint);
+  if (support !== "yes") {
+    if (support === "no") asking.stop();
+    else asking.fail("could not reach Glassray to list your organizations");
+    return promptOrgIdWithHint();
+  }
+  asking.stop();
   let orgs: OrgChoice[];
   try {
     const config = await getConfig(ctx.endpoint);
     if (!config.clientId) throw new CliError("this deployment has no sign-in for the CLI");
-    info("Sign in once more in your browser so your organizations can be listed here.");
+    info("Sign in in your browser so your organizations can be listed here.");
+    detail("This only reads the list. Claude Code's own sign-in for each server comes after.");
     const grant = await runDeviceAuth(config, { purpose: "list-orgs" });
     const parsed = parseOrgChoices(await getOrgs(ctx.endpoint, grant.accessToken));
     if (!parsed) throw new CliError("the server's answer was not a list of organizations");
@@ -307,8 +317,11 @@ const maybeAddPinnedServer = async (
     name = pinnedNameWithId(name, organizationId);
   }
   let failure = await addServer(name, url);
-  if (failure && opts.name === undefined && orgName !== undefined) {
-    name = pinnedNameWithId(defaultPinnedName(organizationId, orgName), organizationId);
+  // The name may be held by a server this run cannot see (another deployment's): one
+  // more try with the id added, unless that is the name that just failed.
+  const withId = pinnedNameWithId(defaultPinnedName(organizationId, orgName), organizationId);
+  if (failure && opts.name === undefined && orgName !== undefined && withId !== name) {
+    name = withId;
     failure = await addServer(name, url);
   }
   if (failure) throw new CliError(`could not add the server "${name}": ${failure}`);

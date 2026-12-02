@@ -18,6 +18,8 @@ import type {
 
 /** Default per-request budget (ms). Device polling passes its own signals. */
 const DEFAULT_TIMEOUT_MS = 30_000;
+/** How long the cheap "does this deployment have that route" question may take. */
+const PROBE_TIMEOUT_MS = 10_000;
 
 /** Pull a human error message out of a parsed error body. */
 const errorMessage = (body: unknown, fallback: string): string => {
@@ -104,15 +106,19 @@ export const getOrgs = (endpoint: string, accessToken: string): Promise<unknown>
     headers: { authorization: `Bearer ${accessToken}` },
   });
 
-/** Whether the deployment has `/api/public/setup/orgs` (it answers 401 without a token; an older one answers 404). */
-export const orgListAvailable = async (endpoint: string): Promise<boolean> => {
+/** Whether the deployment can list organizations: yes, no (an older deployment), or it could not be asked right now. */
+export type OrgListSupport = "yes" | "no" | "unknown";
+
+/** Ask the deployment whether it has `/api/public/setup/orgs`: 401 without a token when it does, 404 when it is older. */
+export const orgListSupport = async (endpoint: string): Promise<OrgListSupport> => {
   try {
     const res = await fetch(`${endpoint}/api/public/setup/orgs`, {
-      signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS),
+      signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
     });
-    return res.status === 401;
+    if (res.status === 401) return "yes";
+    return res.status === 404 ? "no" : "unknown";
   } catch {
-    return false;
+    return "unknown";
   }
 };
 
