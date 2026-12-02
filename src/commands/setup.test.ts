@@ -1,6 +1,8 @@
+import { stripVTControlCharacters } from "node:util";
 import { describe, expect, it } from "vitest";
 import { isValidServerName, PLUGIN_SERVER_NAME, type GlassrayServer } from "../lib/claude-code.js";
 import {
+  askLines,
   defaultPinnedName,
   endpointServerName,
   FIRST_ASKS,
@@ -156,5 +158,23 @@ describe("FIRST_ASKS", () => {
     expect(FIRST_ASKS.length).toBeGreaterThan(1);
     expect(FIRST_ASKS[0]?.prompt).toBe(TRACING_PROMPT);
     expect(new Set(FIRST_ASKS.map((ask) => ask.prompt)).size).toBe(FIRST_ASKS.length);
+  });
+});
+
+describe("askLines", () => {
+  /** Strip colour codes, so widths are what the terminal shows. */
+  const plain = (lines: string[]): string[] => lines.map((l) => stripVTControlCharacters(l));
+
+  it("puts label and sentence on one row when the terminal is wide enough", () => {
+    const lines = plain(askLines(2, 120));
+    expect(lines).toHaveLength(1 + FIRST_ASKS.length);
+    expect(lines[1]).toContain("Set up tracing");
+    expect(lines[1]).toContain(TRACING_PROMPT);
+  });
+
+  it("puts each sentence under its label on a narrow terminal, so no line is wider than it", () => {
+    const lines = plain(askLines(2, 80));
+    expect(lines).toHaveLength(1 + 2 * FIRST_ASKS.length);
+    expect(Math.max(...lines.map((l) => l.length))).toBeLessThanOrEqual(80);
   });
 });

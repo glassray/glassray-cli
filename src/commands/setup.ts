@@ -64,12 +64,28 @@ export const FIRST_ASKS: ReadonlyArray<{ when: string; prompt: string }> = [
   { when: "Check a fix will work", prompt: "Test whether this branch fixes <the Glassray issue>." },
 ];
 
-/** The lines that list what to ask, under a numbered "ask it" step. */
-const askLines = (step: number): string[] => {
+/** The width the card is drawn for when the terminal does not say. */
+const DEFAULT_COLUMNS = 80;
+
+/**
+ * The lines that list what to ask, under a numbered "ask it" step. Label and
+ * sentence share a row when the widest row fits in `columns`; otherwise each
+ * sentence goes under its label, so nothing wraps mid-sentence.
+ */
+export const askLines = (step: number, columns: number, style = (text: string) => text): string[] => {
   const width = Math.max(...FIRST_ASKS.map((ask) => ask.when.length));
+  const indent = "       ";
+  const widest = Math.max(...FIRST_ASKS.map((ask) => ask.prompt.length)) + indent.length + width + 2;
+  const head = `    ${step}. Ask it what you need. For example:`;
+  if (widest <= columns) {
+    return [
+      head,
+      ...FIRST_ASKS.map((ask) => `${indent}${dim(ask.when.padEnd(width))}  ${style(ask.prompt)}`),
+    ];
+  }
   return [
-    `    ${step}. Ask it what you need. For example:`,
-    ...FIRST_ASKS.map((ask) => `       ${dim(ask.when.padEnd(width))}  ${cmd(ask.prompt)}`),
+    head,
+    ...FIRST_ASKS.flatMap((ask) => [`${indent}${dim(ask.when)}`, `${indent}  ${style(ask.prompt)}`]),
   ];
 };
 
@@ -309,7 +325,7 @@ interface AddedServer {
  * The CLI cannot tell which organization an existing bare-URL server is signed
  * in to (that lives in Claude Code), so it asks and never guesses.
  */
-const maybeAddPinnedServer = async (
+export const maybeAddPinnedServer = async (
   ctx: Context,
   mcpUrl: string,
   servers: GlassrayServer[],
@@ -591,7 +607,7 @@ export const cmdSetup = async (ctx: Context, args: string[]): Promise<void> => {
     // Signed in, now or on an earlier run: nothing left but to use it.
     lines.push(
       `    1. Open Claude Code ${dim("(restart it if it is running)")}`,
-      ...askLines(2),
+      ...askLines(2, process.stdout.columns ?? DEFAULT_COLUMNS, cmd),
     );
   } else {
     const selectWhat =
@@ -605,7 +621,7 @@ export const cmdSetup = async (ctx: Context, args: string[]): Promise<void> => {
     for (const serverName of stillToSignIn) {
       lines.push(`       ${dim("or sign in from here:")} claude mcp login ${serverName}`);
     }
-    lines.push(...askLines(3));
+    lines.push(...askLines(3, process.stdout.columns ?? DEFAULT_COLUMNS, cmd));
   }
   lines.push(
     ``,
