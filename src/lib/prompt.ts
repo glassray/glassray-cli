@@ -51,6 +51,7 @@ export const pick = async (
       }
       const n = Number.parseInt(answer, 10);
       if (Number.isInteger(n) && n >= 1 && n <= options.length) return n - 1;
+      process.stderr.write(`  Type a number from 1 to ${options.length}.\n`);
     }
   } finally {
     rl.close();

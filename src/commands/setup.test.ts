@@ -113,6 +113,18 @@ describe("parseOrgChoices", () => {
       { id: "org_b2", name: "" },
     ]);
     expect(parseOrgChoices({ orgs: [] })).toEqual([]);
+    // The id standing in for a name is no name; control characters never reach the terminal.
+    expect(
+      parseOrgChoices({
+        orgs: [
+          { id: "org_c3", name: "org_c3" },
+          { id: "org_d4", name: "Acme\n  2. Other\u001b[2K" },
+        ],
+      }),
+    ).toEqual([
+      { id: "org_c3", name: "" },
+      { id: "org_d4", name: "Acme   2. Other [2K" },
+    ]);
   });
 
   it("refuses a body that is not a list of organizations", () => {

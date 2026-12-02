@@ -126,7 +126,10 @@ export const parseOrgChoices = (body: unknown): OrgChoice[] | null => {
   const choices: OrgChoice[] = [];
   for (const org of orgs as Array<{ id?: unknown; name?: unknown }>) {
     if (typeof org?.id !== "string" || !isOrgId(org.id)) return null;
-    choices.push({ id: org.id, name: typeof org.name === "string" ? org.name : "" });
+    // No name, or the id standing in for one (the server does that): no name. Control
+    // characters are dropped, since the name is printed in the picker as it came.
+    const name = typeof org.name === "string" ? org.name.replace(/\p{Cc}/gu, " ").trim() : "";
+    choices.push({ id: org.id, name: name === org.id ? "" : name });
   }
   return choices;
 };
@@ -191,21 +194,23 @@ const updatePlugin = async (): Promise<boolean> => {
   return refreshed.ok && updated.ok;
 };
 
-/** Ask for an organization id until the answer looks like one. TTY-only (the caller gates). */
-const promptOrgId = async (): Promise<string> => {
+/** Ask for an organization id until the answer looks like one; `none` gives up (null). TTY-only (the caller gates). */
+const promptOrgId = async (): Promise<string | null> => {
   for (;;) {
-    const answer = await prompt("Organization id (org_…):");
+    const answer = await prompt("Organization id (org_…), or none to skip:");
     if (isOrgId(answer)) return answer;
+    if (/^(none|skip|n|no)$/i.test(answer)) return null;
     warn("that is not an organization id; it starts with org_");
   }
 };
 
 /** Ask for the id, saying where to find it. Used when the organizations cannot be listed. */
-const promptOrgIdWithHint = async (): Promise<OrgChoice> => {
+const promptOrgIdWithHint = async (): Promise<OrgChoice | null> => {
   detail(
     "The id is in the dashboard: Settings → Connect an agent → Claude Code shows this command with it filled in.",
   );
-  return { id: await promptOrgId(), name: "" };
+  const id = await promptOrgId();
+  return id === null ? null : { id, name: "" };
 };
 
 /**
@@ -228,7 +233,7 @@ const chooseOrg = async (
   const support = await orgListSupport(ctx.endpoint);
   if (support !== "yes") {
     if (support === "no") asking.stop();
-    else asking.fail("could not reach Glassray to list your organizations");
+    else asking.fail("could not check with Glassray whether your organizations can be listed");
     return promptOrgIdWithHint();
   }
   asking.stop();
@@ -255,7 +260,7 @@ const chooseOrg = async (
     "Which organization is the second server for?",
     [
       ...orgPickerLabels(orgs, pinnedIds),
-      "Another one: type its id",
+      "Another one (asks for its id next)",
       "None: do not add a second server",
     ],
     null,
@@ -316,15 +321,20 @@ const maybeAddPinnedServer = async (
   if (opts.name === undefined && servers.some((server) => server.name === name)) {
     name = pinnedNameWithId(name, organizationId);
   }
+  const firstName = name;
   let failure = await addServer(name, url);
   // The name may be held by a server this run cannot see (another deployment's): one
   // more try with the id added, unless that is the name that just failed.
   const withId = pinnedNameWithId(defaultPinnedName(organizationId, orgName), organizationId);
   if (failure && opts.name === undefined && orgName !== undefined && withId !== name) {
-    name = withId;
-    failure = await addServer(name, url);
+    const retry = await addServer(withId, url);
+    // When both fail, the first failure is the one to report.
+    if (retry === null) {
+      name = withId;
+      failure = null;
+    }
   }
-  if (failure) throw new CliError(`could not add the server "${name}": ${failure}`);
+  if (failure) throw new CliError(`could not add the server "${firstName}": ${failure}`);
   return { name, url, organizationId };
 };
 
