@@ -30,7 +30,8 @@ Requires **Node 20.6+** and [Claude Code](https://claude.com/claude-code) on you
    done. It does the same for a pinned server it just added, and skips any server you are
    already signed in to.
 5. Prints the last step: open Claude Code and ask it what you need, with an example for each
-   thing the plugin does (set up tracing, look at recent traces, build an evaluator, test a fix).
+   of the five things people do with it (set up tracing, investigate recent issues, measure a
+   known issue, make a fix, check a fix will work).
 
 The sign-in only runs with a person at the terminal. In a script, with `--json`, or with
 `--no-login`, `setup` prints the steps instead: `/mcp` in Claude Code, or

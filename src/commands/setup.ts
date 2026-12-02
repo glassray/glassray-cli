@@ -52,12 +52,16 @@ import {
 /** What to say to the coding agent to start the plugin's tracing skill. */
 export const TRACING_PROMPT = "Set up Glassray tracing for this repo.";
 
-/** Things to ask the coding agent once Glassray is connected, one per plugin skill, each with when it fits. */
+/** The five things people come to Glassray for, each with a sentence to ask the coding agent. */
 export const FIRST_ASKS: ReadonlyArray<{ when: string; prompt: string }> = [
-  { when: "No traces in Glassray yet", prompt: TRACING_PROMPT },
-  { when: "Traces are coming in", prompt: "Look at my recent Glassray traces and tell me what goes wrong." },
-  { when: "You know a problem", prompt: "Build a Glassray evaluator for <the problem>." },
-  { when: "You have a fix", prompt: "Test whether this branch fixes <the Glassray issue>." },
+  { when: "Set up tracing", prompt: TRACING_PROMPT },
+  {
+    when: "Investigate recent issues",
+    prompt: "Look at my recent Glassray traces and tell me what goes wrong.",
+  },
+  { when: "Measure a known issue", prompt: "Build a Glassray evaluator for <the issue>." },
+  { when: "Make a fix", prompt: "Fix <the Glassray issue> in this repo." },
+  { when: "Check a fix will work", prompt: "Test whether this branch fixes <the Glassray issue>." },
 ];
 
 /** The lines that list what to ask, under a numbered "ask it" step. */
