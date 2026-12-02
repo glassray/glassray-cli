@@ -28,12 +28,15 @@ import {
 import { DEFAULT_ENDPOINT } from "../lib/config.js";
 import { boolFlag, parseCommand, strFlag, type Context } from "../lib/context.js";
 import { CliError } from "../lib/errors.js";
-import { confirm, prompt } from "../lib/prompt.js";
+import { runDeviceAuth } from "../lib/device-auth.js";
+import { getConfig, getOrgs } from "../lib/http.js";
+import { confirm, pick, prompt } from "../lib/prompt.js";
 import {
   banner,
   bold,
   bullet,
   card,
+  detail,
   dim,
   GUIDES,
   info,
@@ -97,9 +100,28 @@ export const endpointServerName = (endpoint: string): string => {
   return `glassray-${host || "dev"}`.slice(0, 64);
 };
 
-/** A default name for a server pinned to an organization: `glassray-` plus the end of its id. */
-export const defaultPinnedName = (organizationId: string): string =>
-  `glassray-${organizationId.slice(-6).toLowerCase()}`;
+/** A default name for a server pinned to an organization: `glassray-` plus its name when known, else the end of its id. */
+export const defaultPinnedName = (organizationId: string, orgName?: string): string => {
+  const slug = (orgName ?? "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 40)
+    .replace(/-+$/, "");
+  return `glassray-${slug || organizationId.slice(-6).toLowerCase()}`;
+};
+
+/** An organization the person can pin a server to. */
+export interface OrgChoice {
+  id: string;
+  name: string;
+}
+
+/** One line per organization for the picker: its name, its id, and whether a server is already pinned to it. */
+export const orgPickerLabels = (orgs: OrgChoice[], pinnedIds: string[]): string[] =>
+  orgs.map(
+    (org) => `${org.name}  (${org.id})${pinnedIds.includes(org.id) ? "  already has a server" : ""}`,
+  );
 
 /** Read what Claude Code has now: the plugin's state and its Glassray servers. */
 const readAgentState = async (mcpUrl: string): Promise<AgentState> => {
@@ -157,6 +179,41 @@ const promptOrgId = async (): Promise<string> => {
   }
 };
 
+/**
+ * Let the person choose the organization by name. The CLI holds no sign-in of
+ * its own (Claude Code holds the agent's), so it signs the person in with the
+ * device grant just to read their organizations: no key is made or stored. When
+ * that cannot be done (an older deployment, sign-in not completed), it falls
+ * back to asking for the id and says where to find it. TTY-only (the caller gates).
+ */
+const chooseOrg = async (ctx: Context, servers: GlassrayServer[]): Promise<OrgChoice | null> => {
+  let orgs: OrgChoice[];
+  try {
+    info("Sign in once more in your browser so your organizations can be listed here.");
+    const grant = await runDeviceAuth(await getConfig(ctx.endpoint));
+    orgs = (await getOrgs(ctx.endpoint, grant.accessToken)).orgs;
+  } catch (err) {
+    warn(`could not list your organizations (${err instanceof Error ? err.message : String(err)})`);
+    detail(
+      `The id is in the dashboard: Settings → Connect an agent → Claude Code shows this command with it filled in.`,
+    );
+    const id = await promptOrgId();
+    return { id, name: "" };
+  }
+  if (orgs.length === 0) {
+    warn("this account is not a member of any Glassray organization yet");
+    return null;
+  }
+  const pinnedIds = servers.flatMap((s) =>
+    s.kind === "pinned" && s.organizationId ? [s.organizationId] : [],
+  );
+  const chosen = await pick(
+    "Which organization is the second server for?",
+    orgPickerLabels(orgs, pinnedIds),
+  );
+  return orgs[chosen] ?? null;
+};
+
 /** Add a server for every repo (user scope), by URL only. Returns why it failed, or null. */
 const addServer = async (name: string, url: string): Promise<string | null> => {
   const added = await runClaude(["mcp", "add", "--transport", "http", "--scope", "user", name, url]);
@@ -183,22 +240,26 @@ const maybeAddPinnedServer = async (
   opts: { org: string | undefined; name: string | undefined; yes: boolean },
 ): Promise<AddedServer | null> => {
   let organizationId = opts.org;
+  let orgName: string | undefined;
   if (organizationId === undefined) {
     if (opts.yes || ctx.json || !process.stdin.isTTY) return null;
     const wanted = await confirm(
       "Do you also work in another Glassray organization and want a second server for it?",
     );
     if (!wanted) return null;
-    organizationId = await promptOrgId();
+    const chosen = await chooseOrg(ctx, servers);
+    if (!chosen) return null;
+    organizationId = chosen.id;
+    orgName = chosen.name || undefined;
   }
   const existing = servers.find(
     (server) => server.kind === "pinned" && server.organizationId === organizationId,
   );
   if (existing) {
-    info(`${existing.name} is already pinned to ${organizationId}; nothing to add`);
+    info(`${existing.name} is already pinned to ${orgName ?? organizationId}; nothing to add`);
     return null;
   }
-  const name = opts.name ?? defaultPinnedName(organizationId);
+  const name = opts.name ?? defaultPinnedName(organizationId, orgName);
   const url = pinnedServerUrl(mcpUrl, organizationId);
   const failure = await addServer(name, url);
   if (failure) throw new CliError(`could not add the server "${name}": ${failure}`);

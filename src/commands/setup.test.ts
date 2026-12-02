@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { PLUGIN_SERVER_NAME, type GlassrayServer } from "../lib/claude-code.js";
+import { isValidServerName, PLUGIN_SERVER_NAME, type GlassrayServer } from "../lib/claude-code.js";
 import {
   defaultPinnedName,
   endpointServerName,
+  orgPickerLabels,
   pluginActionFor,
   signInTargetFor,
 } from "./setup.js";
@@ -78,5 +79,29 @@ describe("endpointServerName", () => {
 describe("defaultPinnedName", () => {
   it("names a pinned server after the end of the organization id", () => {
     expect(defaultPinnedName("org_01HV8KABCDEF")).toBe("glassray-abcdef");
+  });
+
+  it("names it after the organization when the name is known, as a name Claude Code accepts", () => {
+    expect(defaultPinnedName("org_01HV8KABCDEF", "Acme Inc.")).toBe("glassray-acme-inc");
+    expect(defaultPinnedName("org_01HV8KABCDEF", "Škoda & Søn")).toBe("glassray-koda-s-n");
+    // Nothing usable in the name: the id again.
+    expect(defaultPinnedName("org_01HV8KABCDEF", "日本")).toBe("glassray-abcdef");
+    const long = defaultPinnedName("org_01HV8KABCDEF", "a".repeat(200));
+    expect(long.length).toBeLessThanOrEqual(64);
+    expect(isValidServerName(long)).toBe(true);
+  });
+});
+
+describe("orgPickerLabels", () => {
+  it("shows each organization by name with its id, and marks the ones that already have a server", () => {
+    expect(
+      orgPickerLabels(
+        [
+          { id: "org_a", name: "Acme" },
+          { id: "org_b", name: "Beta" },
+        ],
+        ["org_b"],
+      ),
+    ).toEqual(["Acme  (org_a)", "Beta  (org_b)  already has a server"]);
   });
 });

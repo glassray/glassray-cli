@@ -13,6 +13,7 @@ import type {
   SetupConfigResponse,
   SetupExchangeRequest,
   SetupExchangeResponse,
+  SetupOrgsResponse,
   SetupStatusResponse,
 } from "./types.js";
 
@@ -96,6 +97,12 @@ export const exchange = (
     method: "POST",
     headers: authJsonHeaders(accessToken),
     body: JSON.stringify(body),
+  });
+
+/** `GET /api/public/setup/orgs` — the signed-in person's organizations (bearer = AuthKit access token). Reads only. */
+export const getOrgs = (endpoint: string, accessToken: string): Promise<SetupOrgsResponse> =>
+  requestJson<SetupOrgsResponse>(`${endpoint}/api/public/setup/orgs`, {
+    headers: { authorization: `Bearer ${accessToken}` },
   });
 
 /** `GET /api/public/v1/setup/status` — which org a key resolves to (bearer = org key). */

@@ -35,6 +35,11 @@ export interface SetupExchangeOrgOption {
   roleSlug: string | null;
 }
 
+/** `GET /api/public/setup/orgs` — the organizations the signed-in person is an active member of. */
+export interface SetupOrgsResponse {
+  orgs: SetupExchangeOrgOption[];
+}
+
 /** `POST /api/public/setup/exchange` success — the minted org API key, returned exactly once. */
 export interface SetupExchangeResponse {
   /** WorkOS `org_<ulid>` the CLI is now scoped to. */
