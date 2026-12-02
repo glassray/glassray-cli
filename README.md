@@ -29,7 +29,8 @@ Requires **Node 20.6+** and [Claude Code](https://claude.com/claude-code) on you
    Glassray's sign-in. Sign in or sign up, pick the organization and the project, and you are
    done. It does the same for a pinned server it just added, and skips any server you are
    already signed in to.
-5. Prints the last step: open Claude Code and ask **"Set up Glassray tracing for this repo."**
+5. Prints the last step: open Claude Code and ask it what you need, with an example for each
+   thing the plugin does (set up tracing, look at recent traces, build an evaluator, test a fix).
 
 The sign-in only runs with a person at the terminal. In a script, with `--json`, or with
 `--no-login`, `setup` prints the steps instead: `/mcp` in Claude Code, or

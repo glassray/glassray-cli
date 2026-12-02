@@ -3,11 +3,13 @@ import { isValidServerName, PLUGIN_SERVER_NAME, type GlassrayServer } from "../l
 import {
   defaultPinnedName,
   endpointServerName,
+  FIRST_ASKS,
   orgPickerLabels,
   parseOrgChoices,
   pinnedNameWithId,
   pluginActionFor,
   signInTargetFor,
+  TRACING_PROMPT,
 } from "./setup.js";
 
 /** The production MCP endpoint. */
@@ -146,5 +148,13 @@ describe("orgPickerLabels", () => {
         ["org_b"],
       ),
     ).toEqual(["Acme  (org_a)", "Beta  (org_b)  already has a server"]);
+  });
+});
+
+describe("FIRST_ASKS", () => {
+  it("offers more than tracing: one example per thing the plugin does, tracing first", () => {
+    expect(FIRST_ASKS.length).toBeGreaterThan(1);
+    expect(FIRST_ASKS[0]?.prompt).toBe(TRACING_PROMPT);
+    expect(new Set(FIRST_ASKS.map((ask) => ask.prompt)).size).toBe(FIRST_ASKS.length);
   });
 });

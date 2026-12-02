@@ -49,8 +49,25 @@ import {
   warn,
 } from "../lib/ui.js";
 
-/** What to say to the coding agent once Glassray is connected: it starts the plugin's tracing skill. */
+/** What to say to the coding agent to start the plugin's tracing skill. */
 export const TRACING_PROMPT = "Set up Glassray tracing for this repo.";
+
+/** Things to ask the coding agent once Glassray is connected, one per plugin skill, each with when it fits. */
+export const FIRST_ASKS: ReadonlyArray<{ when: string; prompt: string }> = [
+  { when: "No traces in Glassray yet", prompt: TRACING_PROMPT },
+  { when: "Traces are coming in", prompt: "Look at my recent Glassray traces and tell me what goes wrong." },
+  { when: "You know a problem", prompt: "Build a Glassray evaluator for <the problem>." },
+  { when: "You have a fix", prompt: "Test whether this branch fixes <the Glassray issue>." },
+];
+
+/** The lines that list what to ask, under a numbered "ask it" step. */
+const askLines = (step: number): string[] => {
+  const width = Math.max(...FIRST_ASKS.map((ask) => ask.when.length));
+  return [
+    `    ${step}. Ask it what you need. For example:`,
+    ...FIRST_ASKS.map((ask) => `       ${dim(ask.when.padEnd(width))}  ${cmd(ask.prompt)}`),
+  ];
+};
 
 /** The path of the MCP endpoint on a Glassray deployment. */
 const MCP_PATH = "/api/public/mcp";
@@ -353,7 +370,7 @@ const printManualSteps = (mcpUrl: string): void => {
     `  ${bold("Any other agent")}  ${dim("add this MCP server, then sign in when it asks")}`,
     `    ${mcpUrl}`,
     ``,
-    `  Then ask your agent: ${cmd(TRACING_PROMPT)}`,
+    `  Then ask your agent what you need. To start: ${cmd(TRACING_PROMPT)}`,
     `  ${dim("More:")} ${link(GUIDES.mcp)}`,
   ]);
 };
@@ -530,6 +547,7 @@ export const cmdSetup = async (ctx: Context, args: string[]): Promise<void> => {
       signedIn,
       confirmed,
       prompt: TRACING_PROMPT,
+      prompts: FIRST_ASKS,
     });
     return;
   }
@@ -569,7 +587,7 @@ export const cmdSetup = async (ctx: Context, args: string[]): Promise<void> => {
     // Signed in, now or on an earlier run: nothing left but to use it.
     lines.push(
       `    1. Open Claude Code ${dim("(restart it if it is running)")}`,
-      `    2. Ask it: ${cmd(TRACING_PROMPT)}`,
+      ...askLines(2),
     );
   } else {
     const selectWhat =
@@ -583,7 +601,7 @@ export const cmdSetup = async (ctx: Context, args: string[]): Promise<void> => {
     for (const serverName of stillToSignIn) {
       lines.push(`       ${dim("or sign in from here:")} claude mcp login ${serverName}`);
     }
-    lines.push(`    3. Ask it: ${cmd(TRACING_PROMPT)}`);
+    lines.push(...askLines(3));
   }
   lines.push(
     ``,
