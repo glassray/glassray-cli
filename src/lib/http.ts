@@ -18,6 +18,8 @@ import type {
 
 /** Default per-request budget (ms). Device polling passes its own signals. */
 const DEFAULT_TIMEOUT_MS = 30_000;
+/** How long the cheap "does this deployment have that route" question may take. */
+const PROBE_TIMEOUT_MS = 10_000;
 
 /** Pull a human error message out of a parsed error body. */
 const errorMessage = (body: unknown, fallback: string): string => {
@@ -97,6 +99,28 @@ export const exchange = (
     headers: authJsonHeaders(accessToken),
     body: JSON.stringify(body),
   });
+
+/** `GET /api/public/setup/orgs` — the signed-in person's organizations (bearer = AuthKit access token). Reads only. */
+export const getOrgs = (endpoint: string, accessToken: string): Promise<unknown> =>
+  requestJson<unknown>(`${endpoint}/api/public/setup/orgs`, {
+    headers: { authorization: `Bearer ${accessToken}` },
+  });
+
+/** Whether the deployment can list organizations: yes, no (an older deployment), or it could not be asked right now. */
+export type OrgListSupport = "yes" | "no" | "unknown";
+
+/** Ask the deployment whether it has `/api/public/setup/orgs`: 401 without a token when it does, 404 when it is older. */
+export const orgListSupport = async (endpoint: string): Promise<OrgListSupport> => {
+  try {
+    const res = await fetch(`${endpoint}/api/public/setup/orgs`, {
+      signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
+    });
+    if (res.status === 401) return "yes";
+    return res.status === 404 ? "no" : "unknown";
+  } catch {
+    return "unknown";
+  }
+};
 
 /** `GET /api/public/v1/setup/status` — which org a key resolves to (bearer = org key). */
 export const getStatus = (endpoint: string, apiKey: string): Promise<SetupStatusResponse> =>

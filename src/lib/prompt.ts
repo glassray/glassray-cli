@@ -27,12 +27,13 @@ export const confirm = async (question: string, defaultYes = false): Promise<boo
 /**
  * Ask the user to pick one option from a numbered list on stderr. Prints the
  * options (`defaultIndex` marked as the empty-Enter default), then loops until
- * a valid number lands. Returns the chosen index.
+ * a valid number lands. Returns the chosen index. `defaultIndex: null` means no
+ * default: an empty Enter asks again, for a choice that must be made on purpose.
  */
 export const pick = async (
   question: string,
   options: string[],
-  defaultIndex = 0,
+  defaultIndex: number | null = 0,
 ): Promise<number> => {
   const rl = readline.createInterface({ input: process.stdin, output: process.stderr });
   try {
@@ -42,10 +43,15 @@ export const pick = async (
       process.stderr.write(`    ${i + 1}. ${opt}${marker}\n`);
     });
     for (;;) {
-      const answer = (await rl.question(`  Choice [${defaultIndex + 1}]: `)).trim();
-      if (answer === "") return defaultIndex;
+      const hint = defaultIndex === null ? "" : ` [${defaultIndex + 1}]`;
+      const answer = (await rl.question(`  Choice${hint}: `)).trim();
+      if (answer === "") {
+        if (defaultIndex !== null) return defaultIndex;
+        continue;
+      }
       const n = Number.parseInt(answer, 10);
       if (Number.isInteger(n) && n >= 1 && n <= options.length) return n - 1;
+      process.stderr.write(`  Type a number from 1 to ${options.length}.\n`);
     }
   } finally {
     rl.close();

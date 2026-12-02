@@ -50,8 +50,14 @@ const sleep = (seconds: number): Promise<void> =>
  */
 export const runDeviceAuth = async (
   config: SetupConfigResponse,
-  options: { open?: boolean } = {},
+  options: { open?: boolean; purpose?: "login" | "list-orgs" } = {},
 ): Promise<DeviceAuthResult> => {
+  // `login` pairs the machine and can be run again; a sign-in that only lists
+  // organizations (inside `setup`) must not point the person at `glassray login`.
+  const pairing = options.purpose !== "list-orgs";
+  const expired = pairing
+    ? "pairing code expired — run `glassray login` again"
+    : "the sign-in code expired";
   if (!config.clientId) {
     throw new CliError(
       "this Glassray deployment has no CLI-auth client configured — pass --api-key, or set GLASSRAY_TOKEN",
@@ -60,7 +66,7 @@ export const runDeviceAuth = async (
   const authApi = resolveAuthApi();
   const auth = await authorizeDevice(authApi, config.clientId);
 
-  info(`Pairing: your code is ${bold(auth.user_code, MODE_ERR)}`);
+  info(`${pairing ? "Pairing: your" : "Your sign-in"} code is ${bold(auth.user_code, MODE_ERR)}`);
   const target = auth.verification_uri_complete || auth.verification_uri;
   if (options.open !== false) openBrowser(target);
   info(`Opening ${link(target, MODE_ERR)}`);
@@ -73,11 +79,19 @@ export const runDeviceAuth = async (
 
   for (;;) {
     if (Date.now() >= deadline) {
-      spin.fail("pairing code expired — run `glassray login` again");
+      spin.fail(expired);
       throw new CliError("device code expired before approval");
     }
     await sleep(interval);
-    const token = await pollDeviceToken(authApi, config.clientId, auth.device_code);
+    let token: Awaited<ReturnType<typeof pollDeviceToken>>;
+    try {
+      token = await pollDeviceToken(authApi, config.clientId, auth.device_code);
+    } catch (err) {
+      // A caller may carry on after this (setup falls back to asking for an id),
+      // so the spinner must not keep drawing over what comes next.
+      spin.fail(`${pairing ? "pairing" : "the sign-in"} could not be checked`);
+      throw err;
+    }
 
     if (typeof token.access_token === "string") {
       spin.succeed(`approved${token.user?.email ? ` as ${token.user.email}` : ""}`);
@@ -95,13 +109,13 @@ export const runDeviceAuth = async (
         interval += 5; // RFC 8628 §3.5
         break;
       case "access_denied":
-        spin.fail("pairing was denied in the browser");
+        spin.fail(`${pairing ? "pairing" : "the sign-in"} was denied in the browser`);
         throw new CliError("device authorization was denied");
       case "expired_token":
-        spin.fail("pairing code expired — run `glassray login` again");
+        spin.fail(expired);
         throw new CliError("device code expired before approval");
       default:
-        spin.fail(`pairing failed: ${token.error ?? "unknown error"}`);
+        spin.fail(`${pairing ? "pairing" : "the sign-in"} failed: ${token.error ?? "unknown error"}`);
         throw new CliError(
           `device authentication failed: ${token.error_description ?? token.error ?? "unknown"}`,
         );
