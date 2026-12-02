@@ -4,6 +4,8 @@ import {
   defaultPinnedName,
   endpointServerName,
   orgPickerLabels,
+  parseOrgChoices,
+  pinnedNameWithId,
   pluginActionFor,
   signInTargetFor,
 } from "./setup.js";
@@ -83,12 +85,41 @@ describe("defaultPinnedName", () => {
 
   it("names it after the organization when the name is known, as a name Claude Code accepts", () => {
     expect(defaultPinnedName("org_01HV8KABCDEF", "Acme Inc.")).toBe("glassray-acme-inc");
-    expect(defaultPinnedName("org_01HV8KABCDEF", "Škoda & Søn")).toBe("glassray-koda-s-n");
+    expect(defaultPinnedName("org_01HV8KABCDEF", "Müller GmbH")).toBe("glassray-muller-gmbh");
+    // One letter says nothing: the id.
+    expect(defaultPinnedName("org_01HV8KABCDEF", "É")).toBe("glassray-abcdef");
     // Nothing usable in the name: the id again.
     expect(defaultPinnedName("org_01HV8KABCDEF", "日本")).toBe("glassray-abcdef");
     const long = defaultPinnedName("org_01HV8KABCDEF", "a".repeat(200));
     expect(long.length).toBeLessThanOrEqual(64);
     expect(isValidServerName(long)).toBe(true);
+  });
+});
+
+describe("pinnedNameWithId", () => {
+  it("adds the end of the id to a taken name and stays a valid server name", () => {
+    expect(pinnedNameWithId("glassray-acme", "org_01HV8KABCDEF")).toBe("glassray-acme-abcdef");
+    const long = pinnedNameWithId(`glassray-${"a".repeat(40)}`, "org_01HV8KABCDEF");
+    expect(isValidServerName(long)).toBe(true);
+  });
+});
+
+describe("parseOrgChoices", () => {
+  it("reads the organizations, and uses the id where a name is missing", () => {
+    expect(
+      parseOrgChoices({ orgs: [{ id: "org_a1", name: "Acme", roleSlug: "admin" }, { id: "org_b2" }] }),
+    ).toEqual([
+      { id: "org_a1", name: "Acme" },
+      { id: "org_b2", name: "org_b2" },
+    ]);
+    expect(parseOrgChoices({ orgs: [] })).toEqual([]);
+  });
+
+  it("refuses a body that is not a list of organizations", () => {
+    expect(parseOrgChoices({})).toBeNull();
+    expect(parseOrgChoices(null)).toBeNull();
+    expect(parseOrgChoices("<html>")).toBeNull();
+    expect(parseOrgChoices({ orgs: [{ id: "acme", name: "Acme" }] })).toBeNull();
   });
 });
 

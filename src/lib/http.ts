@@ -13,7 +13,6 @@ import type {
   SetupConfigResponse,
   SetupExchangeRequest,
   SetupExchangeResponse,
-  SetupOrgsResponse,
   SetupStatusResponse,
 } from "./types.js";
 
@@ -100,10 +99,22 @@ export const exchange = (
   });
 
 /** `GET /api/public/setup/orgs` — the signed-in person's organizations (bearer = AuthKit access token). Reads only. */
-export const getOrgs = (endpoint: string, accessToken: string): Promise<SetupOrgsResponse> =>
-  requestJson<SetupOrgsResponse>(`${endpoint}/api/public/setup/orgs`, {
+export const getOrgs = (endpoint: string, accessToken: string): Promise<unknown> =>
+  requestJson<unknown>(`${endpoint}/api/public/setup/orgs`, {
     headers: { authorization: `Bearer ${accessToken}` },
   });
+
+/** Whether the deployment has `/api/public/setup/orgs` (it answers 401 without a token; an older one answers 404). */
+export const orgListAvailable = async (endpoint: string): Promise<boolean> => {
+  try {
+    const res = await fetch(`${endpoint}/api/public/setup/orgs`, {
+      signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS),
+    });
+    return res.status === 401;
+  } catch {
+    return false;
+  }
+};
 
 /** `GET /api/public/v1/setup/status` — which org a key resolves to (bearer = org key). */
 export const getStatus = (endpoint: string, apiKey: string): Promise<SetupStatusResponse> =>

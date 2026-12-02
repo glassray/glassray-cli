@@ -29,7 +29,7 @@ import { DEFAULT_ENDPOINT } from "../lib/config.js";
 import { boolFlag, parseCommand, strFlag, type Context } from "../lib/context.js";
 import { CliError } from "../lib/errors.js";
 import { runDeviceAuth } from "../lib/device-auth.js";
-import { getConfig, getOrgs } from "../lib/http.js";
+import { getConfig, getOrgs, orgListAvailable } from "../lib/http.js";
 import { confirm, pick, prompt } from "../lib/prompt.js";
 import {
   banner,
@@ -103,12 +103,32 @@ export const endpointServerName = (endpoint: string): string => {
 /** A default name for a server pinned to an organization: `glassray-` plus its name when known, else the end of its id. */
 export const defaultPinnedName = (organizationId: string, orgName?: string): string => {
   const slug = (orgName ?? "")
+    // Accented letters keep their base letter ("Müller" → "muller") instead of becoming a dash.
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, 40)
     .replace(/-+$/, "");
-  return `glassray-${slug || organizationId.slice(-6).toLowerCase()}`;
+  // A one-letter slug says nothing and clashes easily: the id then.
+  return `glassray-${slug.length >= 2 ? slug : organizationId.slice(-6).toLowerCase()}`;
+};
+
+/** The same name with the end of the organization id added, for when the plain one is taken. */
+export const pinnedNameWithId = (name: string, organizationId: string): string =>
+  `${name.slice(0, 56)}-${organizationId.slice(-6).toLowerCase()}`;
+
+/** The organizations in a `/setup/orgs` body, or null when the body is not that shape. */
+export const parseOrgChoices = (body: unknown): OrgChoice[] | null => {
+  const orgs = (body as { orgs?: unknown } | null)?.orgs;
+  if (!Array.isArray(orgs)) return null;
+  const choices: OrgChoice[] = [];
+  for (const org of orgs as Array<{ id?: unknown; name?: unknown }>) {
+    if (typeof org?.id !== "string" || !isOrgId(org.id)) return null;
+    choices.push({ id: org.id, name: typeof org.name === "string" && org.name ? org.name : org.id });
+  }
+  return choices;
 };
 
 /** An organization the person can pin a server to. */
@@ -179,39 +199,59 @@ const promptOrgId = async (): Promise<string> => {
   }
 };
 
+/** Ask for the id, saying where to find it. Used when the organizations cannot be listed. */
+const promptOrgIdWithHint = async (): Promise<OrgChoice> => {
+  detail(
+    "The id is in the dashboard: Settings → Connect an agent → Claude Code shows this command with it filled in.",
+  );
+  return { id: await promptOrgId(), name: "" };
+};
+
 /**
  * Let the person choose the organization by name. The CLI holds no sign-in of
  * its own (Claude Code holds the agent's), so it signs the person in with the
- * device grant just to read their organizations: no key is made or stored. When
- * that cannot be done (an older deployment, sign-in not completed), it falls
- * back to asking for the id and says where to find it. TTY-only (the caller gates).
+ * device grant just to read their organizations: no key is made or stored. It
+ * asks for the id instead, and says where to find it, when the list cannot be
+ * had: `--no-login` (no browser), a deployment without the list, or a sign-in
+ * that did not finish. Null means the person chose to add nothing. TTY-only
+ * (the caller gates).
  */
-const chooseOrg = async (ctx: Context, servers: GlassrayServer[]): Promise<OrgChoice | null> => {
+const chooseOrg = async (
+  ctx: Context,
+  servers: GlassrayServer[],
+  noLogin: boolean,
+): Promise<OrgChoice | null> => {
+  // Checked before any sign-in, so nobody signs in for a list that cannot come.
+  if (noLogin || !(await orgListAvailable(ctx.endpoint))) return promptOrgIdWithHint();
   let orgs: OrgChoice[];
   try {
+    const config = await getConfig(ctx.endpoint);
+    if (!config.clientId) throw new CliError("this deployment has no sign-in for the CLI");
     info("Sign in once more in your browser so your organizations can be listed here.");
-    const grant = await runDeviceAuth(await getConfig(ctx.endpoint));
-    orgs = (await getOrgs(ctx.endpoint, grant.accessToken)).orgs;
+    const grant = await runDeviceAuth(config, { purpose: "list-orgs" });
+    const parsed = parseOrgChoices(await getOrgs(ctx.endpoint, grant.accessToken));
+    if (!parsed) throw new CliError("the server's answer was not a list of organizations");
+    orgs = parsed;
   } catch (err) {
-    warn(`could not list your organizations (${err instanceof Error ? err.message : String(err)})`);
-    detail(
-      `The id is in the dashboard: Settings → Connect an agent → Claude Code shows this command with it filled in.`,
-    );
-    const id = await promptOrgId();
-    return { id, name: "" };
+    warn(`could not list your organizations: ${err instanceof Error ? err.message : String(err)}`);
+    return promptOrgIdWithHint();
   }
-  if (orgs.length === 0) {
-    warn("this account is not a member of any Glassray organization yet");
-    return null;
-  }
+  if (orgs.length === 0) warn("this account is not a member of any Glassray organization yet");
   const pinnedIds = servers.flatMap((s) =>
     s.kind === "pinned" && s.organizationId ? [s.organizationId] : [],
   );
+  // No default: an Enter typed while the browser was open must not pick one.
   const chosen = await pick(
     "Which organization is the second server for?",
-    orgPickerLabels(orgs, pinnedIds),
+    [
+      ...orgPickerLabels(orgs, pinnedIds),
+      "Another one: type its id",
+      "None: do not add a second server",
+    ],
+    null,
   );
-  return orgs[chosen] ?? null;
+  if (chosen < orgs.length) return orgs[chosen]!;
+  return chosen === orgs.length ? promptOrgIdWithHint() : null;
 };
 
 /** Add a server for every repo (user scope), by URL only. Returns why it failed, or null. */
@@ -237,7 +277,7 @@ const maybeAddPinnedServer = async (
   ctx: Context,
   mcpUrl: string,
   servers: GlassrayServer[],
-  opts: { org: string | undefined; name: string | undefined; yes: boolean },
+  opts: { org: string | undefined; name: string | undefined; yes: boolean; noLogin: boolean },
 ): Promise<AddedServer | null> => {
   let organizationId = opts.org;
   let orgName: string | undefined;
@@ -247,7 +287,7 @@ const maybeAddPinnedServer = async (
       "Do you also work in another Glassray organization and want a second server for it?",
     );
     if (!wanted) return null;
-    const chosen = await chooseOrg(ctx, servers);
+    const chosen = await chooseOrg(ctx, servers, opts.noLogin);
     if (!chosen) return null;
     organizationId = chosen.id;
     orgName = chosen.name || undefined;
@@ -259,9 +299,18 @@ const maybeAddPinnedServer = async (
     info(`${existing.name} is already pinned to ${orgName ?? organizationId}; nothing to add`);
     return null;
   }
-  const name = opts.name ?? defaultPinnedName(organizationId, orgName);
   const url = pinnedServerUrl(mcpUrl, organizationId);
-  const failure = await addServer(name, url);
+  // A name from the organization's name is not unique (two organizations can share
+  // one, and another deployment's server may hold it), so a taken default gets the id added.
+  let name = opts.name ?? defaultPinnedName(organizationId, orgName);
+  if (opts.name === undefined && servers.some((server) => server.name === name)) {
+    name = pinnedNameWithId(name, organizationId);
+  }
+  let failure = await addServer(name, url);
+  if (failure && opts.name === undefined && orgName !== undefined) {
+    name = pinnedNameWithId(defaultPinnedName(organizationId, orgName), organizationId);
+    failure = await addServer(name, url);
+  }
   if (failure) throw new CliError(`could not add the server "${name}": ${failure}`);
   return { name, url, organizationId };
 };
@@ -371,7 +420,12 @@ export const cmdSetup = async (ctx: Context, args: string[]): Promise<void> => {
     warn("could not check for a newer Glassray plugin; the installed one stays");
   }
 
-  const added = await maybeAddPinnedServer(ctx, mcpUrl, before.servers, { org, name, yes });
+  const added = await maybeAddPinnedServer(ctx, mcpUrl, before.servers, {
+    org,
+    name,
+    yes,
+    noLogin,
+  });
   if (added) success(`added ${added.name}, pinned to ${added.organizationId}`);
 
   // Off production the plugin's server is no use, so this deployment needs one of its own.

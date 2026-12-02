@@ -59,9 +59,11 @@ and Glassray refuses the connection if the sign-in belongs to another one. An in
 asks whether you want this; `--yes` skips the question.
 
 Without `--org`, an interactive run that gets a yes lists your organizations by name and lets
-you pick. For that it signs you in once more in the browser (the device grant `login` uses), only
-to read the list: no key is made or stored. The server is named after the organization
-(`glassray-acme`). If the list cannot be read, it asks for the id and says where to find it.
+you pick one, type an id, or add nothing. For that it signs you in once more in the browser (the
+device grant `login` uses), only to read the list: no key is made or stored. The server is named
+after the organization (`glassray-acme`; the end of the id is added when that name is taken).
+With `--no-login`, on a deployment that cannot list organizations, or when the sign-in does not
+finish, it asks for the id and says where to find it.
 
 `setup` cannot tell which organization an unpinned server is signed in to (that lives in Claude
 Code), so it never guesses.
