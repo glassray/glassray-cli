@@ -20,8 +20,12 @@ interface CodexConfig {
 
 type Request = <T>(method: string, params: unknown) => Promise<T>;
 
-async function withCodex<T>(run: (request: Request) => Promise<T>, inspect = false): Promise<T> {
-  const child = startAgent("codex", ["app-server"]);
+async function withCodex<T>(
+  run: (request: Request) => Promise<T>,
+  inspect = false,
+  home?: string,
+): Promise<T> {
+  const child = startAgent("codex", ["app-server"], false, home);
   const lines = createInterface({ input: child.stdout });
   const pending = new Map<
     number,
@@ -89,7 +93,10 @@ async function withCodex<T>(run: (request: Request) => Promise<T>, inspect = fal
  * are separate operations. `codex mcp add --url` does both, even in scripts.
  * Write only a vacant user setting, against the version we just inspected.
  */
-export const codexConfig = async (add?: { name: string; url: string }): Promise<CodexConfig> => {
+export const codexConfig = async (
+  add?: { name: string; url: string },
+  home?: string,
+): Promise<CodexConfig> => {
   return withCodex(async (request) => {
     const config = await request<CodexConfig>("config/read", {
       includeLayers: true,
@@ -116,7 +123,7 @@ export const codexConfig = async (add?: { name: string; url: string }): Promise<
       });
     }
     return config;
-  });
+  }, false, home);
 };
 
 type Scope = NonNullable<GlassrayServer["context"]>;
@@ -125,6 +132,7 @@ type Scope = NonNullable<GlassrayServer["context"]>;
 export async function readCodexContexts(
   servers: GlassrayServer[],
   parse: (reply: unknown) => Scope | undefined,
+  home?: string,
 ) {
   const contexts = new Map<string, Scope>();
   try {
@@ -188,7 +196,7 @@ export async function readCodexContexts(
           }
         }),
       );
-    }, true);
+    }, true, home);
   } catch {
     // Older agents may not provide direct MCP calls. Preserve completed lookups.
   }

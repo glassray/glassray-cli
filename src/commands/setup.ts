@@ -10,6 +10,13 @@ import {
   type GlassrayServer,
   type ServerList,
 } from "../lib/agent-mcp.js";
+import {
+  agentCommand,
+  DEFAULT_HOME,
+  findAgentHomes,
+  homeLabel,
+  type AgentHome,
+} from "../lib/agent-homes.js";
 import { DEFAULT_ENDPOINT } from "../lib/config.js";
 import { boolFlag, parseCommand, strFlag, type Context } from "../lib/context.js";
 import { CliError } from "../lib/errors.js";
@@ -370,14 +377,21 @@ export function connectionLines(
 
 const cmd = (text: string): string => bold(paint(text, PALETTE.brandBright));
 
+/** One agent with one of its configuration directories. */
 interface FoundAgent {
   agent: Agent;
+  /** The configuration directory, or `DEFAULT_HOME`. */
+  home: string;
+  /** The agent's name, with the directory when the agent has more than one. */
+  label: string;
   version: string;
   list: ServerList;
   contextCache: ConnectionCache;
 }
 interface AgentResult {
   agent: "claude-code" | "codex";
+  /** The configuration directory this entry is for; null is the agent's default. */
+  configDir: string | null;
   agentVersion: string;
   servers: GlassrayServer[];
   added: { name: string; url: string; organizationId: string } | null;
@@ -406,7 +420,7 @@ async function ensureServer(
     : preferred;
   if (list.names.has(name))
     throw new CliError(`the server name "${name}" is already in use for another connection`);
-  await addServer(agent, name, url);
+  await addServer(agent, name, url, host.home);
   const server: GlassrayServer = {
     name,
     url,
@@ -416,7 +430,7 @@ async function ensureServer(
   };
   list.names.add(name);
   list.servers.push(server);
-  success(`${agentLabel(agent)} added ${name}${org ? ` for ${org}` : ""} (in every repo)`);
+  success(`${host.label} added ${name}${org ? ` for ${org}` : ""} (in every repo)`);
   return server;
 }
 
@@ -428,11 +442,11 @@ async function setupAgent(
   errors: string[],
   existingOnly = false,
 ): Promise<{ result: AgentResult; canStartLogin: boolean }> {
-  const { agent, list } = host;
-  const label = agentLabel(agent);
+  const { agent, list, label } = host;
   const targets: GlassrayServer[] = [];
   const result: AgentResult = {
     agent: agent === "claude" ? "claude-code" : "codex",
+    configDir: host.home === DEFAULT_HOME ? null : host.home,
     agentVersion: host.version,
     servers: list.servers,
     added: null,
@@ -470,9 +484,9 @@ async function setupAgent(
     }
   }
   try {
-    const after = await listServers(agent, mcpUrl);
+    const after = await listServers(agent, mcpUrl, host.home);
     result.servers = after.servers;
-    await loadConnectionContexts(agent, result.servers, host.contextCache);
+    await loadConnectionContexts(agent, result.servers, host.contextCache, host.home);
   } catch (err) {
     errors.push(`${label} could not verify its connections: ${message(err)}`);
     // Keep the manual recovery steps, but don't launch OAuth against an alias we couldn't recheck.
@@ -519,13 +533,13 @@ async function removeConnection(hosts: FoundAgent[], mcpUrl: string): Promise<vo
     choices: entries.map(({ host, server }) => {
       const where = scopeWords(server.scope);
       const state = server.attention && !server.context ? "not working" : "";
-      return [agentLabel(host.agent), server.name, where, state].filter(Boolean).join("  ·  ");
+      return [host.label, server.name, where, state].filter(Boolean).join("  ·  ");
     }),
     shortcuts: { esc: "back" },
   });
   if (typeof picked !== "number") return;
   const { host, server } = entries[picked]!;
-  const label = agentLabel(host.agent);
+  const label = host.label;
   if (server.kind === "plugin") {
     await setupMenu({
       title: `${server.name} comes from a plugin`,
@@ -560,7 +574,7 @@ async function removeConnection(hosts: FoundAgent[], mcpUrl: string): Promise<vo
     });
   };
   try {
-    await removeServer(host.agent, server);
+    await removeServer(host.agent, server, host.home);
   } catch (err) {
     return report(`Could not remove ${server.name}`, err);
   }
@@ -568,8 +582,8 @@ async function removeConnection(hosts: FoundAgent[], mcpUrl: string): Promise<vo
   host.list.servers = host.list.servers.filter((s) => s !== server);
   host.list.names.delete(server.name);
   try {
-    host.list = await listServers(host.agent, mcpUrl);
-    await loadConnectionContexts(host.agent, host.list.servers, host.contextCache);
+    host.list = await listServers(host.agent, mcpUrl, host.home);
+    await loadConnectionContexts(host.agent, host.list.servers, host.contextCache, host.home);
   } catch (err) {
     return report(`Removed ${server.name}, but could not reread ${label}`, err);
   }
@@ -582,7 +596,11 @@ export const cmdSetup = async (ctx: Context, args: string[]): Promise<void> => {
     name: { type: "string" },
     yes: { type: "boolean", short: "y" },
     "no-login": { type: "boolean" },
+    "claude-home": { type: "string", multiple: true },
+    "codex-home": { type: "string", multiple: true },
   });
+  const extraHomes = (flag: string): string[] =>
+    [values[flag] ?? []].flat().filter((dir): dir is string => typeof dir === "string");
   const org = strFlag(values, "org");
   const name = strFlag(values, "name");
   if (org !== undefined && !isOrgId(org))
@@ -607,32 +625,58 @@ export const cmdSetup = async (ctx: Context, args: string[]): Promise<void> => {
   const errors: string[] = [];
   const hosts: FoundAgent[] = [];
   const agents = ["claude", "codex"] as const;
+  /** Configuration directories that were found but could not be read, and were left alone. */
+  const skipped: string[] = [];
   const found = await Promise.allSettled(
     agents.map(async (agent) => {
       const version = await runAgent(agent, ["--version"]);
-      if (version.missing) return null;
+      if (version.missing) return [];
       if (!version.ok) throw new CliError(`${agent} --version failed`);
-      return {
-        agent,
-        version: version.stdout.trim().split("\n")[0] ?? "",
-        list: await listServers(agent, mcpUrl),
-        contextCache: new Map(),
-      };
+      const homes: AgentHome[] = await findAgentHomes(agent, {
+        extra: extraHomes(`${agent}-home`),
+      });
+      const several = homes.length > 1;
+      const lists = await Promise.allSettled(
+        homes.map(({ home }) => listServers(agent, mcpUrl, home)),
+      );
+      return lists.flatMap((list, i): FoundAgent[] => {
+        const { home, asked } = homes[i]!;
+        const label = agentLabel(agent) + (several ? ` (${homeLabel(home)})` : "");
+        if (list.status === "rejected") {
+          // A directory the person did not point at must not fail the whole run.
+          if (asked) errors.push(`${label}: ${message(list.reason)}`);
+          else skipped.push(`${label}: ${message(list.reason)}`);
+          return [];
+        }
+        return [
+          {
+            agent,
+            home,
+            label,
+            version: version.stdout.trim().split("\n")[0] ?? "",
+            list: list.value,
+            contextCache: new Map(),
+          },
+        ];
+      });
     }),
   );
   for (const [i, entry] of found.entries()) {
     if (entry.status === "rejected")
       errors.push(`${agentLabel(agents[i]!)}: ${message(entry.reason)}`);
-    else if (entry.value) hosts.push(entry.value);
+    else hosts.push(...entry.value);
   }
   if (!ctx.json)
     await Promise.all(
-      hosts.map((host) => loadConnectionContexts(host.agent, host.list.servers, host.contextCache)),
+      hosts.map((host) =>
+        loadConnectionContexts(host.agent, host.list.servers, host.contextCache, host.home),
+      ),
     );
   look.stop();
+  if (!ctx.json) for (const line of skipped) warn(`skipped ${line}`);
   const inventory = (details = false) =>
     hosts.flatMap((host) => [
-      agentLabel(host.agent),
+      host.label,
       ...(host.list.servers.length
         ? host.list.servers.flatMap((server) => connectionLines(server, undefined, details))
         : ["  No Glassray server yet."]),
@@ -655,9 +699,7 @@ export const cmdSetup = async (ctx: Context, args: string[]): Promise<void> => {
     );
   /** The main menu's actions for the connections as they are now. */
   const menuActions = (): string[] => {
-    const missingAgents = hosts
-      .filter((h) => !h.list.servers.length)
-      .map((h) => agentLabel(h.agent));
+    const missingAgents = hosts.filter((h) => !h.list.servers.length).map((h) => h.label);
     const hasPending = hosts.some((h) => h.list.servers.some((s) => s.needsSignIn));
     const actions = [ADD_ORG_ACTION];
     if (missingAgents.length) actions.push("Connect " + missingAgents.join(" and "));
@@ -682,7 +724,7 @@ export const cmdSetup = async (ctx: Context, args: string[]): Promise<void> => {
         lines: hasServers
           ? inventory()
           : [
-              `${hosts.map((h) => agentLabel(h.agent)).join(" and ")} detected.`,
+              `${hosts.map((h) => h.label).join(" and ")} detected.`,
               "You haven’t added a Glassray server yet.",
             ],
         choices: hasServers ? actions : ["Connect Glassray"],
@@ -704,7 +746,10 @@ export const cmdSetup = async (ctx: Context, args: string[]): Promise<void> => {
         info("Your Glassray connections are unchanged.");
         for (const host of hosts)
           for (const server of host.list.servers) {
-            if (server.needsSignIn) detail(`Sign in with ${host.agent} mcp login ${server.name}`);
+            if (server.needsSignIn)
+              detail(
+                `Sign in with ${agentCommand(host.agent, host.home, `mcp login ${server.name}`)}`,
+              );
             if (server.attention) detail(`${server.name}: ${server.attention}`);
           }
         return;
@@ -732,6 +777,7 @@ export const cmdSetup = async (ctx: Context, args: string[]): Promise<void> => {
     !noLogin && !ctx.json && process.stdin.isTTY === true && process.stdout.isTTY === true;
   const results: AgentResult[] = [];
   const loginResults: AgentResult[] = [];
+  const hostOf = new Map<AgentResult, FoundAgent>();
   for (const host of hosts) {
     const baseName = plannedBase(host.list, ctx.endpoint, pin?.name);
     const { result, canStartLogin } = await setupAgent(
@@ -743,18 +789,19 @@ export const cmdSetup = async (ctx: Context, args: string[]): Promise<void> => {
       existingOnly || (wizard && host.list.servers.length > 0),
     );
     results.push(result);
+    hostOf.set(result, host);
     if (canStartLogin) loginResults.push(result);
   }
   if (login) {
     for (const result of loginResults) {
-      const agent = result.agent === "codex" ? "codex" : "claude";
+      const { agent, home, label } = hostOf.get(result)!;
       for (const name of [...result.signIn]) {
         const server = result.servers.find((item) => item.name === name)!;
         if (
           server.kind === "pinned" &&
           server.organizationId !== pin?.organizationId &&
           (boolFlag(values, "yes") ||
-            !(await confirm(`Resume sign-in for ${name} in ${agentLabel(agent)}?`)))
+            !(await confirm(`Resume sign-in for ${name} in ${label}?`)))
         )
           continue;
         if (
@@ -762,7 +809,7 @@ export const cmdSetup = async (ctx: Context, args: string[]): Promise<void> => {
           (await setupMenu({
             title: "Connect your Glassray account",
             lines: [
-              `${agentLabel(agent)}  ·  ${name}`,
+              `${label}  ·  ${name}`,
               "Choose your organization and project in the browser.",
             ],
             choices: ["Open browser to sign in"],
@@ -770,13 +817,13 @@ export const cmdSetup = async (ctx: Context, args: string[]): Promise<void> => {
           })) === "l"
         )
           continue;
-        info(`Opening your browser to sign in to ${name} in ${agentLabel(agent)}…`);
-        if (await signInToServer(agent, name)) {
+        info(`Opening your browser to sign in to ${name} in ${label}…`);
+        if (await signInToServer(agent, name, home)) {
           result.signedIn.push(name);
           result.signIn = result.signIn.filter((pending) => pending !== name);
           server.needsSignIn = false;
         } else {
-          warn(`Sign-in did not finish for ${name} in ${agentLabel(agent)}.`);
+          warn(`Sign-in did not finish for ${name} in ${label}.`);
         }
       }
     }
@@ -784,18 +831,22 @@ export const cmdSetup = async (ctx: Context, args: string[]): Promise<void> => {
   await Promise.all(
     results.map((result) =>
       loadConnectionContexts(
-        result.agent === "codex" ? "codex" : "claude",
+        hostOf.get(result)!.agent,
         result.servers.filter((server) => result.signedIn.includes(server.name)),
+        undefined,
+        hostOf.get(result)!.home,
       ),
     ),
   );
   if (ctx.json) {
-    // Expose Claude at the top level for existing scripts. Each agent is also in agents.
+    // Expose Claude at the top level for existing scripts: the configuration this shell uses.
+    // Each agent is also in agents, once per configuration directory.
     printData({
       agent: null,
       ...results.find((result) => result.agent === "claude-code"),
       mcpUrl,
       agents: results,
+      skipped,
       errors,
       prompt: TRACING_PROMPT,
       prompts: FIRST_ASKS,
@@ -803,14 +854,16 @@ export const cmdSetup = async (ctx: Context, args: string[]): Promise<void> => {
   } else if (results.length) {
     const lines: string[] = [];
     for (const result of results) {
-      const binary = result.agent === "claude-code" ? "claude" : "codex";
-      lines.push(`  ${bold(agentLabel(binary))}`);
+      const host = hostOf.get(result)!;
+      lines.push(`  ${bold(host.label)}`);
       for (const server of result.servers) {
         lines.push(...connectionLines(server).map((line) => `    ${line}`));
         if (server.attention) lines.push(`      ${server.attention}`);
       }
       for (const server of result.signIn)
-        lines.push(`    Sign in with ${cmd(`${binary} mcp login ${server}`)}`);
+        lines.push(
+          `    Sign in with ${cmd(agentCommand(host.agent, host.home, `mcp login ${server}`))}`,
+        );
     }
     card([
       ...lines,

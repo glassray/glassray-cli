@@ -24,7 +24,8 @@ evaluators and testing fixes through its `get_skill` tool.
    and project there, then open a new agent session.
 
 In a script, with `--json`, or with `--no-login`, setup leaves sign-in to you. Use
-`claude mcp login <name>` or `codex mcp login <name>` for that agent's connection.
+`claude mcp login <name>` or `codex mcp login <name>` for that agent's connection; setup prints
+the exact command, including the configuration directory when it is not the one your shell uses.
 
 ### Two organizations
 
@@ -48,6 +49,23 @@ finish, it asks for the id and says where to find it.
 
 Setup reads the current project through the agent’s saved connection. If a name is unavailable, setup displays a known ID or the sign-in status.
 
+### More than one configuration of the same agent
+
+`CLAUDE_CONFIG_DIR` and `CODEX_HOME` let you keep separate configurations of one agent, for
+example a second account. Each has its own MCP servers and its own sign-ins, so setup connects
+every one it finds:
+
+- the one your shell uses now, and the agent's default;
+- a used directory beside the default, such as `~/.claude-work` or `~/.codex-work`;
+- a used directory that a shell startup file (`.zshrc`, `.bashrc`, fish's `config.fish`, …)
+  assigns to the variable, for example inside a function or an alias.
+
+A directory the agent has never been run with is left out. Setup shows each configuration under
+the agent's name, for example `Claude Code (~/.claude-work)`, and you sign in once for each. Name
+a directory that setup did not find with `--claude-home <dir>` or `--codex-home <dir>`. With
+`--json`, `agents` has one entry per configuration, and `configDir` is its directory (`null` for
+the default).
+
 ### Another deployment
 
 Use `--endpoint <url>` or `GLASSRAY_APP_URL` to connect both agents to a different deployment.
@@ -61,6 +79,8 @@ glassray setup                 Connect Claude Code and Codex to Glassray over MC
         --name <name>          The name of that server (default: glassray-<end of the id>)
         --yes                  Do not ask questions
         --no-login             Do not open the browser to sign in; print the steps instead
+        --claude-home <dir>    Also set up this Claude Code configuration directory (repeatable)
+        --codex-home <dir>     Also set up this Codex configuration directory (repeatable)
 
 glassray login / logout        Pair this machine and store an org key, or clear it
 glassray whoami                Which org and user the stored key resolves to

@@ -25,6 +25,8 @@ const COMMAND_SECTIONS: { title: string; note?: string; rows: [string, string][]
     rows: [
       ["setup", "Connect Claude Code and Codex to Glassray over MCP"],
       ["setup --org <id>", "Also add a second server pinned to another organization"],
+      ["setup --claude-home <dir>", "Also set up another Claude Code configuration directory"],
+      ["setup --codex-home <dir>", "Also set up another Codex configuration directory"],
     ],
   },
   {

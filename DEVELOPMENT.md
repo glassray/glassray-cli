@@ -41,8 +41,9 @@ Node 20. There is nothing to inline (no external deps), so the config carries no
   the servers in each installed agent, offers one organization picker, and registers the base
   and selected organization URLs. Each agent handles its own OAuth sign-in.
   `login` / `logout` / `whoami` / `token` / `mcp` are the key route for CI.
-- `src/lib/` — `agent-process.ts` runs the agent CLIs, `agent-mcp.ts` lists and adds MCP
-  servers, and `codex-config.ts` uses the Codex app-server config API to register without
+- `src/lib/` — `agent-process.ts` runs the agent CLIs, `agent-homes.ts` finds each agent's
+  configuration directories (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`) so setup runs once per
+  directory, `agent-mcp.ts` lists and adds MCP servers, and `codex-config.ts` uses the Codex app-server config API to register without
   opening OAuth. Other shared modules include
   `context.ts` (arg parsing + `Context`), `config.ts` (the `~/.config/glassray` credential store +
   endpoint resolution), `http.ts` (typed fetch wrappers for the REST API + the raw WorkOS device
@@ -59,6 +60,9 @@ scratch=$(mktemp -d)
 mkdir "$scratch/claude" "$scratch/codex"
 (cd "$scratch" && CLAUDE_CONFIG_DIR="$scratch/claude" CODEX_HOME="$scratch/codex" node "$cli" setup --yes --no-login)
 ```
+
+Setup also connects the other configuration directories it finds under your home directory. To
+keep a trial away from all of them, give it a scratch home as well: `HOME="$scratch"`.
 
 ## The REST contract (`src/lib/types.ts`)
 

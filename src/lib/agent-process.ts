@@ -5,6 +5,33 @@ import { spawn } from "node:child_process";
 export type Agent = "claude" | "codex";
 export const agentLabel = (agent: Agent): string => (agent === "claude" ? "Claude Code" : "Codex");
 
+/** The environment variable that points each agent at a configuration directory. */
+export const HOME_VARIABLE: Record<Agent, string> = {
+  claude: "CLAUDE_CONFIG_DIR",
+  codex: "CODEX_HOME",
+};
+
+/**
+ * The environment for one of an agent's configuration directories. No `home`
+ * keeps this process's environment, `""` is the agent's own default directory
+ * (the variable is removed), and a path is that directory.
+ */
+export const agentEnv = (
+  agent: Agent,
+  home?: string,
+  env: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv => {
+  if (home === undefined) return env;
+  const variable = HOME_VARIABLE[agent];
+  const next = { ...env };
+  // Windows matches variable names without regard to case.
+  for (const key of Object.keys(next))
+    if (key === variable || (process.platform === "win32" && key.toUpperCase() === variable))
+      delete next[key];
+  if (home) next[variable] = home;
+  return next;
+};
+
 /** The CLIs can be .cmd shims on Windows. */
 export const quoteForCmd = (arg: string): string =>
   /^[A-Za-z0-9_\-:/.@=]+$/.test(arg) ? arg : `"${arg.replace(/"/g, '""')}"`;
@@ -13,16 +40,19 @@ export function startAgent(
   agent: Agent,
   args: string[],
   interactive: true,
+  home?: string,
 ): ReturnType<typeof spawn>;
 export function startAgent(
   agent: Agent,
   args: string[],
   interactive?: false,
+  home?: string,
 ): import("node:child_process").ChildProcessWithoutNullStreams;
-export function startAgent(agent: Agent, args: string[], interactive = false) {
+export function startAgent(agent: Agent, args: string[], interactive = false, home?: string) {
   const windows = process.platform === "win32";
   return spawn(agent, windows ? args.map(quoteForCmd) : args, {
     stdio: interactive ? "inherit" : "pipe",
+    env: agentEnv(agent, home),
     shell: windows,
     timeout: interactive ? undefined : 120_000,
     windowsHide: !interactive,
@@ -49,6 +79,7 @@ export function windowsAgentOnPath(agent: Agent, path: string, pathExt: string):
 export const runAgent = async (
   agent: Agent,
   args: string[],
+  home?: string,
 ): Promise<{
   ok: boolean;
   stdout: string;
@@ -61,7 +92,7 @@ export const runAgent = async (
   ) {
     return { ok: false, stdout: "", stderr: "", missing: true };
   }
-  const child = startAgent(agent, args);
+  const child = startAgent(agent, args, false, home);
   child.stdin.end();
   let stdout = "";
   let stderr = "";
@@ -86,9 +117,9 @@ export const runAgent = async (
   });
 };
 
-export const signInToServer = (agent: Agent, name: string): Promise<boolean> =>
+export const signInToServer = (agent: Agent, name: string, home?: string): Promise<boolean> =>
   new Promise((resolve) => {
-    const child = startAgent(agent, ["mcp", "login", name], true);
+    const child = startAgent(agent, ["mcp", "login", name], true, home);
     child.on("error", () => resolve(false));
     child.on("close", (code) => resolve(code === 0));
   });
