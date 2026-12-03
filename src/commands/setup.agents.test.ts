@@ -6,7 +6,15 @@ import { confirm } from "../lib/prompt.js";
 import { card, printData } from "../lib/ui.js";
 import { cmdSetup } from "./setup.js";
 
+vi.mock("../lib/setup-menu.js", () => ({ setupMenu: vi.fn() }));
+vi.mock("../lib/device-auth.js", () => ({ runDeviceAuth: vi.fn() }));
+vi.mock("../lib/http.js", () => ({
+  orgListSupport: vi.fn(),
+  getConfig: vi.fn(),
+  getOrgs: vi.fn(),
+}));
 vi.mock("../lib/agent-process.js", { spy: true });
+vi.mock("../lib/connection-context.js", () => ({ loadConnectionContexts: vi.fn() }));
 vi.mock("../lib/agent-mcp.js", { spy: true });
 vi.mock("../lib/ui.js", { spy: true });
 vi.mock("../lib/prompt.js", { spy: true });
@@ -194,3 +202,66 @@ it.each([true, false])(
     }
   },
 );
+
+it("returns from the org picker, then keeps the inventory without configuring the missing agent", async () => {
+  vi.clearAllMocks();
+  const { setupMenu } = await import("../lib/setup-menu.js");
+  const { getConfig, getOrgs, orgListSupport } = await import("../lib/http.js");
+  const { runDeviceAuth } = await import("../lib/device-auth.js");
+  const streams = [process.stdin, process.stdout, process.stderr];
+  const descriptors = streams.map((s) => Object.getOwnPropertyDescriptor(s, "isTTY"));
+  streams.forEach((s) => Object.defineProperty(s, "isTTY", { value: true, configurable: true }));
+  const endpoint = "https://app.glassray.ai";
+  const server = {
+    name: "glassray",
+    url: endpoint + "/api/public/mcp",
+    needsSignIn: false,
+    kind: "manual" as const,
+    context: {
+      organization: { id: "org_aai", name: "Advisory AI" },
+      project: { id: "proj_dev", name: "Development" },
+    },
+  };
+  vi.mocked(runAgent).mockResolvedValue({ ok: true, stdout: "1", stderr: "", missing: false });
+  vi.mocked(listServers).mockImplementation(async (agent) =>
+    agent === "claude"
+      ? { servers: [server], names: new Set(["glassray"]) }
+      : { servers: [], names: new Set() },
+  );
+  vi.mocked(orgListSupport).mockResolvedValue("yes");
+  vi.mocked(getConfig).mockResolvedValue({ clientId: "fixture" } as never);
+  vi.mocked(getOrgs).mockResolvedValue({
+    orgs: [
+      { id: "org_aai", name: "Advisory AI" },
+      { id: "org_vera", name: "Vera" },
+    ],
+  });
+  vi.mocked(runDeviceAuth).mockResolvedValue({ accessToken: "fixture" } as never);
+  vi.mocked(setupMenu)
+    .mockResolvedValueOnce(1)
+    .mockResolvedValueOnce("esc")
+    .mockResolvedValueOnce(0);
+  try {
+    await cmdSetup({ endpoint, json: false } as Context, []);
+    expect(vi.mocked(setupMenu).mock.calls.map(([menu]) => menu.title)).toEqual([
+      "Set up Glassray",
+      "Which organization?",
+      "Set up Glassray",
+    ]);
+    expect(vi.mocked(setupMenu).mock.calls[0]?.[0]).toMatchObject({
+      choices: ["Keep these connections", "Add an organization", "Connect Codex"],
+      lines: expect.arrayContaining([
+        "Claude Code",
+        "  Org: Advisory AI   Project: Development",
+        "Codex",
+      ]),
+    });
+    expect(addServer).not.toHaveBeenCalled();
+    expect(signInToServer).not.toHaveBeenCalled();
+  } finally {
+    streams.forEach((s, i) => {
+      if (descriptors[i]) Object.defineProperty(s, "isTTY", descriptors[i]!);
+      else Reflect.deleteProperty(s, "isTTY");
+    });
+  }
+});

@@ -42,12 +42,11 @@ you pick one, type an id, or add nothing. For that it signs you in in the browse
 device grant `login` uses), only to read the list: no key is made or stored. It then offers a name
 for the server made from the organization's (`glassray-acme`; the end of the id is added when
 that name is taken): Enter keeps it, or type your own. The server is added for every repo on the
-machine. Before asking, the run lists the Glassray servers each agent already has, each with
-its organization pin and where it is kept (every repo, this repo only, this folder only).
+machine. The connection menu groups servers by agent and shows the organization, active project, and repo scope for each. Choose **Keep these connections** to finish, or **Add an organization** to connect another one.
 With `--no-login`, on a deployment that cannot list organizations, or when the sign-in does not
 finish, it asks for the id and says where to find it.
 
-`setup` cannot tell which organization an unpinned server is signed in to (that lives in the agent), so it never guesses.
+Setup reads the current project through the agent’s saved connection. If a name is unavailable, setup displays a known ID or the sign-in status.
 
 ### Another deployment
 
