@@ -23,6 +23,8 @@ export interface GlassrayServer {
   scope?: "user" | "project" | "local";
   needsSignIn: boolean;
   attention?: string;
+  /** A few words on why the connection is not working, for the setup screen. */
+  problem?: string;
 }
 export interface ServerList {
   servers: GlassrayServer[];
@@ -54,6 +56,14 @@ export const parseMcpList = (output: string, mcpUrl: string): ServerList => {
   const servers: GlassrayServer[] = [];
   const names = new Set<string>();
   for (const line of output.split("\n")) {
+    // Claude prints a missing ${VAR} under the server, e.g. "└ [Warning] [glassray] …: Missing environment variables: X".
+    const unset = /^\s*└.*\[([^\]\s]+)\].*Missing environment variables?:\s*(.+)$/.exec(line);
+    if (unset) {
+      const server = servers.find((s) => s.name === unset[1]);
+      const vars = unset[2]!.trim();
+      if (server) server.problem = `${vars} ${vars.includes(",") ? "are" : "is"} not set`;
+      continue;
+    }
     const entry = /^([^\s]+): (.+)$/.exec(line.trim());
     if (!entry) continue;
     const name = entry[1]!;
@@ -63,13 +73,20 @@ export const parseMcpList = (output: string, mcpUrl: string): ServerList => {
     const server = glassrayServer(name, http[1]!, mcpUrl, /needs authentication/i.test(http[2]!));
     if (!server) continue;
     const status = http[2]!;
-    if (/pending approval/i.test(status))
+    if (/pending approval/i.test(status)) {
       server.attention = "Approve this server in Claude Code, then rerun setup.";
-    else if (/disabled/i.test(status))
+      server.problem = "waiting for approval";
+    } else if (/disabled/i.test(status)) {
       server.attention = "Enable this server in Claude Code, then rerun setup.";
-    else if (!server.needsSignIn && !/[-✔✓]\s*Connected\s*$/i.test(status)) {
+      server.problem = "turned off";
+    } else if (!server.needsSignIn && !/[-✔✓]\s*Connected\s*$/i.test(status)) {
       server.attention =
         "Claude Code could not confirm the connection. Check it with /mcp, then rerun setup.";
+      server.problem = /\b401\b|rejected the configured Authorization/i.test(status)
+        ? "its saved key was rejected"
+        : /failed to connect/i.test(status)
+          ? "can't connect"
+          : "not confirmed";
     }
     servers.push(server);
   }
@@ -100,6 +117,7 @@ export const parseCodexList = (output: string, mcpUrl: string): ServerList => {
     if (!server.needsSignIn && !["o_auth", "oauth", "bearer_token"].includes(row.auth_status)) {
       server.attention =
         "Codex could not confirm authentication. Check the server in /mcp, then rerun setup.";
+      server.problem = "sign-in not confirmed";
     }
     const headers = row.transport.http_headers;
     if (headers && typeof headers === "object") {
@@ -190,4 +208,20 @@ export const addServer = async (agent: Agent, name: string, url: string): Promis
         `could not add ${name}: ${(added.stderr || added.stdout).trim().split("\n").at(-1) || "claude mcp add failed"}`,
       );
   }
+};
+
+/**
+ * Remove a connection from an agent. Claude Code is told the scope so it removes
+ * the entry the person picked (a name can exist in more than one scope).
+ */
+export const removeServer = async (agent: Agent, server: GlassrayServer): Promise<void> => {
+  const args =
+    agent === "claude"
+      ? ["mcp", "remove", server.name, ...(server.scope ? ["-s", server.scope] : [])]
+      : ["mcp", "remove", server.name];
+  const removed = await runAgent(agent, args);
+  if (!removed.ok)
+    throw new CliError(
+      `could not remove ${server.name}: ${(removed.stderr || removed.stdout).trim().split("\n").at(-1) || `${agent} mcp remove failed`}`,
+    );
 };
