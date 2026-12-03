@@ -58,12 +58,17 @@ export const pick = async (
   }
 };
 
-/** Ask a free-text question on stderr; loops until the answer is non-empty. */
-export const prompt = async (question: string): Promise<string> => {
+/**
+ * Ask a free-text question on stderr; loops until the answer is non-empty. With
+ * `defaultValue` the question shows it as `[value]` and an empty Enter returns it.
+ */
+export const prompt = async (question: string, defaultValue?: string): Promise<string> => {
   const rl = readline.createInterface({ input: process.stdin, output: process.stderr });
+  const hint = defaultValue === undefined ? "" : ` [${defaultValue}]`;
   try {
     let value = "";
-    while (value === "") value = (await rl.question(`  ${question} `)).trim();
+    while (value === "")
+      value = (await rl.question(`  ${question}${hint} `)).trim() || (defaultValue ?? "");
     return value;
   } finally {
     rl.close();
