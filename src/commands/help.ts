@@ -23,7 +23,7 @@ const COMMAND_SECTIONS: { title: string; note?: string; rows: [string, string][]
   {
     title: "SET UP",
     rows: [
-      ["setup", "Install the Glassray plugin (MCP server + skills) into Claude Code"],
+      ["setup", "Connect Claude Code and Codex to Glassray over MCP"],
       ["setup --org <id>", "Also add a second server pinned to another organization"],
     ],
   },
@@ -68,7 +68,7 @@ export const renderLanding = (width: number = process.stdout.columns ?? 80): str
   out.push(`  ${heading("LEARN")}`);
   out.push(`    ${"Setup guide".padEnd(cellWidth)}  ${link(GUIDES.setup)}`);
   out.push(`    ${"CLI reference".padEnd(cellWidth)}  ${link(GUIDES.cli)}`);
-  out.push(`    ${"Agent plugin".padEnd(cellWidth)}  ${link(GUIDES.mcp)}`);
+  out.push(`    ${"MCP guide".padEnd(cellWidth)}  ${link(GUIDES.mcp)}`);
   out.push(`    ${"Source".padEnd(cellWidth)}  ${link(GUIDES.github)}`);
   out.push("");
   out.push(`  Run ${bold(paint("glassray setup", PALETTE.brandBright))} to begin.`);

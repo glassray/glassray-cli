@@ -5,7 +5,7 @@ The user-facing docs live at [glassray.ai/docs/cli](https://glassray.ai/docs/cli
 
 This package is **self-contained by design** — zero runtime dependencies (Node built-ins +
 native `fetch` only) and no imports from outside this repo. Its only couplings are runtime
-boundaries: HTTPS to the Glassray API (the key commands), and shelling out to the `claude` CLI
+boundaries: HTTPS to the Glassray API (the key commands), and shelling out to the `claude` and `codex` CLIs
 (`glassray setup`).
 
 It's a **standalone npm package** with its own `package-lock.json` and CI — develop it with plain
@@ -38,30 +38,27 @@ Node 20. There is nothing to inline (no external deps), so the config carries no
   `2` unreachable. A command that was retired answers from `lib/retired.ts` and fails.
 - `src/commands/` — one file per command. Each parses its own args (global flags merged in via
   `parseCommand`), is idempotent, and speaks `--json`. `setup.ts` is the **installer**: it reads
-  what Claude Code has (`claude plugin list --json`, `claude mcp list`), installs or updates the
-  Glassray plugin, optionally adds a server pinned to an organization, and prints the next steps.
-  Its decisions (`pluginActionFor`, `signInTargetFor`) are pure functions, tested without the
-  binary. `login` / `logout` / `whoami` / `token` / `mcp` are the key route for CI.
-- `src/lib/` — the shared machinery: `claude-code.ts` (running `claude` and parsing its output),
+  the servers in each installed agent, offers one organization picker, and registers the base
+  and selected organization URLs. Each agent handles its own OAuth sign-in.
+  `login` / `logout` / `whoami` / `token` / `mcp` are the key route for CI.
+- `src/lib/` — `agent-process.ts` runs the agent CLIs, `agent-mcp.ts` lists and adds MCP
+  servers, and `codex-config.ts` uses the Codex app-server config API to register without
+  opening OAuth. Other shared modules include
   `context.ts` (arg parsing + `Context`), `config.ts` (the `~/.config/glassray` credential store +
   endpoint resolution), `http.ts` (typed fetch wrappers for the REST API + the raw WorkOS device
   flow), `device-auth.ts` (RFC 8628 grant), `ui.ts` (the zero-dep branding kit + npm update
   check), `mcp-config.ts`, `prompt.ts`, `retired.ts`, `errors.ts`, and `types.ts` (see below).
 
-## Trying `setup` without touching your own Claude Code
+## Trying setup with disposable agent configurations
 
-`setup` changes Claude Code's configuration (plugins and MCP servers). Point it at a throwaway
-config directory while developing:
+Build the CLI, then run it from an empty directory so project settings do not affect the test.
 
 ```sh
-export CLAUDE_CONFIG_DIR="$(mktemp -d)"
-node dist/bin.js setup --yes
-claude mcp list            # what it left behind, in the throwaway config
+cli="$PWD/dist/bin.js"
+scratch=$(mktemp -d)
+mkdir "$scratch/claude" "$scratch/codex"
+(cd "$scratch" && CLAUDE_CONFIG_DIR="$scratch/claude" CODEX_HOME="$scratch/codex" node "$cli" setup --yes --no-login)
 ```
-
-Why a hand-added server matters: Claude Code hides a plugin's MCP server when a server added by
-hand has the same URL, whatever its headers. A URL with a different query string (`?org=`) is a
-different server, so both are listed. `parseMcpList` classifies servers accordingly.
 
 ## The REST contract (`src/lib/types.ts`)
 

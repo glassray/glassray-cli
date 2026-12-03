@@ -1,0 +1,196 @@
+import { expect, it, vi } from "vitest";
+import type { Context } from "../lib/context.js";
+import { addServer, listServers, type ServerList } from "../lib/agent-mcp.js";
+import { runAgent, signInToServer } from "../lib/agent-process.js";
+import { confirm } from "../lib/prompt.js";
+import { card, printData } from "../lib/ui.js";
+import { cmdSetup } from "./setup.js";
+
+vi.mock("../lib/agent-process.js", { spy: true });
+vi.mock("../lib/agent-mcp.js", { spy: true });
+vi.mock("../lib/ui.js", { spy: true });
+vi.mock("../lib/prompt.js", { spy: true });
+
+it("fills the missing Codex pin and preserves both configurations on rerun", async () => {
+  const endpoint = "https://app.glassray.ai";
+  const base = endpoint + "/api/public/mcp";
+  const organizationId = "org_Acme";
+  const lists: Record<"codex" | "claude", ServerList> = {
+    claude: {
+      names: new Set(["main", "acme"]),
+      servers: [
+        { name: "main", url: base, kind: "manual", needsSignIn: true },
+        {
+          name: "acme",
+          url: base + "/?org=" + organizationId,
+          kind: "pinned",
+          organizationId,
+          needsSignIn: true,
+        },
+      ],
+    },
+    codex: { names: new Set(["glassray"]), servers: [] },
+  };
+  vi.mocked(runAgent).mockResolvedValue({
+    ok: true,
+    stdout: "version",
+    stderr: "",
+    missing: false,
+  });
+  vi.mocked(listServers).mockImplementation(async (agent) => structuredClone(lists[agent]));
+  vi.mocked(addServer).mockImplementation(async (agent, name, url) => {
+    expect(lists[agent].names.has(name)).toBe(false);
+    lists[agent].names.add(name);
+    lists[agent].servers.push(
+      url === base
+        ? { name, url, kind: "manual", needsSignIn: true }
+        : { name, url, kind: "pinned", organizationId, needsSignIn: true },
+    );
+  });
+  vi.mocked(printData).mockImplementation(() => {});
+  for (let i = 0; i < 2; i++) {
+    await cmdSetup({ endpoint, json: true } as Context, ["--org", organizationId]);
+    expect(printData).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        errors: [],
+        agents: [
+          expect.objectContaining({
+            agent: "claude-code",
+            confirmed: true,
+            signIn: ["main", "acme"],
+          }),
+          expect.objectContaining({
+            agent: "codex",
+            confirmed: true,
+            signIn: ["glassray-app-glassray-ai", "acme"],
+          }),
+        ],
+      }),
+    );
+  }
+  expect(vi.mocked(addServer).mock.calls).toEqual([
+    ["codex", "glassray-app-glassray-ai", base],
+    ["codex", "acme", base + "?org=" + organizationId],
+  ]);
+  expect(signInToServer).not.toHaveBeenCalled();
+});
+
+it("still registers the requested pin when both base aliases are occupied", async () => {
+  vi.clearAllMocks();
+  const endpoint = "https://app.glassray.ai";
+  const org = "org_Acme";
+  const list: ServerList = {
+    names: new Set(["glassray", "glassray-app-glassray-ai"]),
+    servers: [],
+  };
+  vi.mocked(runAgent).mockImplementation(async (agent) => ({
+    ok: agent === "codex",
+    stdout: "",
+    stderr: "",
+    missing: agent === "claude",
+  }));
+  vi.mocked(listServers).mockImplementation(async () => structuredClone(list));
+  vi.mocked(addServer).mockImplementation(async (_agent, name, url) => {
+    if (name !== "acme") throw new Error("base registration failed");
+    list.servers.push({ name, url, organizationId: org, kind: "pinned", needsSignIn: true });
+  });
+  vi.mocked(printData).mockImplementation(() => {});
+  await expect(
+    cmdSetup({ endpoint, json: true } as Context, ["--org", org, "--name", "acme"]),
+  ).rejects.toThrow("base registration failed");
+  expect(vi.mocked(addServer).mock.calls[0]?.[1]).toBe("glassray-app-glassray-ai-2");
+  expect(addServer).toHaveBeenCalledWith("codex", "acme", endpoint + "/api/public/mcp?org=" + org);
+  expect(printData).toHaveBeenCalledWith(
+    expect.objectContaining({
+      agent: null,
+      agents: [expect.objectContaining({ agent: "codex", confirmed: false, signIn: ["acme"] })],
+    }),
+  );
+});
+
+it("registers both agents before opening either login and offers to resume a pending pin", async () => {
+  vi.clearAllMocks();
+  vi.mocked(runAgent).mockResolvedValue({ ok: true, stdout: "v1", stderr: "", missing: false });
+  const endpoint = "https://app.glassray.ai";
+  const base = endpoint + "/api/public/mcp";
+  const lists: Record<"claude" | "codex", ServerList> = {
+    claude: {
+      names: new Set(["acme"]),
+      servers: [
+        {
+          name: "acme",
+          kind: "pinned",
+          url: base + "?org=org_A",
+          organizationId: "org_A",
+          needsSignIn: true,
+        },
+      ],
+    },
+    codex: { names: new Set(), servers: [] },
+  };
+  vi.mocked(listServers).mockImplementation(async (agent) => structuredClone(lists[agent]));
+  vi.mocked(addServer).mockImplementation(async (agent, name, url) => {
+    lists[agent].servers.push({ name, url, kind: "manual", needsSignIn: true });
+  });
+  const streams = [process.stdin, process.stdout];
+  const previous = streams.map((stream) => Object.getOwnPropertyDescriptor(stream, "isTTY"));
+  for (const stream of streams)
+    Object.defineProperty(stream, "isTTY", { configurable: true, value: true });
+  vi.mocked(confirm).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  vi.mocked(signInToServer).mockImplementation(async () => {
+    expect(addServer).toHaveBeenCalledTimes(2);
+    return true;
+  });
+  try {
+    await cmdSetup({ endpoint, json: false } as Context, []);
+    expect(confirm).toHaveBeenLastCalledWith("Resume sign-in for acme in Claude Code?");
+    expect(vi.mocked(signInToServer).mock.calls).toEqual([
+      ["claude", "glassray"],
+      ["claude", "acme"],
+      ["codex", "glassray"],
+    ]);
+  } finally {
+    streams.forEach((stream, i) => {
+      const descriptor = previous[i];
+      if (descriptor) Object.defineProperty(stream, "isTTY", descriptor);
+      else Reflect.deleteProperty(stream, "isTTY");
+    });
+  }
+});
+
+it.each([true, false])(
+  "preserves login steps when the post-registration inventory fails (json=%s)",
+  async (json) => {
+    vi.clearAllMocks();
+    vi.mocked(runAgent).mockImplementation(async (agent) => ({
+      ok: agent === "codex",
+      missing: agent === "claude",
+      stdout: "v1",
+      stderr: "",
+    }));
+    vi.mocked(listServers)
+      .mockResolvedValueOnce({ servers: [], names: new Set() })
+      .mockRejectedValueOnce(new Error("inventory unavailable"));
+    vi.mocked(addServer).mockResolvedValue(undefined);
+    const ctx = { endpoint: "https://app.glassray.ai", json } as Context;
+    await expect(cmdSetup(ctx, ["--org", "org_A", "--name", "acme"])).rejects.toThrow(
+      "inventory unavailable",
+    );
+    expect(addServer).toHaveBeenCalledTimes(2);
+    expect(signInToServer).not.toHaveBeenCalled();
+    if (json) {
+      expect(printData).toHaveBeenCalledWith(
+        expect.objectContaining({
+          agents: [expect.objectContaining({ confirmed: false, signIn: ["glassray", "acme"] })],
+        }),
+      );
+    } else {
+      expect(card).toHaveBeenCalledWith(
+        expect.arrayContaining([
+          expect.stringContaining("codex mcp login glassray"),
+          expect.stringContaining("codex mcp login acme"),
+        ]),
+      );
+    }
+  },
+);

@@ -1,0 +1,152 @@
+import { type Agent, runAgent } from "./agent-process.js";
+import { codexConfig } from "./codex-config.js";
+import { CliError } from "./errors.js";
+
+export const isOrgId = (value: string): boolean => /^org_[0-9A-Za-z]{1,64}$/.test(value);
+export const isValidServerName = (name: string): boolean => /^[A-Za-z0-9_-]{1,64}$/.test(name);
+export const pinnedServerUrl = (mcpUrl: string, org: string): string => {
+  const url = new URL(mcpUrl);
+  url.searchParams.set("org", org);
+  return url.toString();
+};
+
+export interface GlassrayServer {
+  name: string;
+  url: string;
+  kind: "plugin" | "pinned" | "manual";
+  organizationId?: string;
+  scope?: "user" | "project" | "local";
+  needsSignIn: boolean;
+  attention?: string;
+}
+export interface ServerList {
+  servers: GlassrayServer[];
+  names: Set<string>;
+}
+
+/** Only reuse the requested endpoint, either bare or pinned to one valid org. */
+function glassrayServer(
+  name: string,
+  raw: string,
+  mcpUrl: string,
+  needsSignIn: boolean,
+): GlassrayServer | undefined {
+  let address: URL;
+  try {
+    address = new URL(raw);
+  } catch {
+    return;
+  }
+  const org = address.searchParams.get("org");
+  if (org !== null && (!isOrgId(org) || address.searchParams.getAll("org").length !== 1)) return;
+  address.searchParams.delete("org");
+  if (address.href.replace(/\/$/, "") !== new URL(mcpUrl).href.replace(/\/$/, "")) return;
+  if (org) return { name, url: raw, kind: "pinned", organizationId: org, needsSignIn };
+  return { name, url: raw, kind: name.startsWith("plugin:") ? "plugin" : "manual", needsSignIn };
+}
+
+export const parseMcpList = (output: string, mcpUrl: string): ServerList => {
+  const servers: GlassrayServer[] = [];
+  const names = new Set<string>();
+  for (const line of output.split("\n")) {
+    const entry = /^([^\s]+): (.+)$/.exec(line.trim());
+    if (!entry) continue;
+    const name = entry[1]!;
+    names.add(name); // Includes other HTTP endpoints and stdio servers.
+    const http = /^(https?:\/\/\S+) \(HTTP\)(.*)$/.exec(entry[2]!);
+    if (!http) continue;
+    const server = glassrayServer(name, http[1]!, mcpUrl, /needs authentication/i.test(http[2]!));
+    if (!server) continue;
+    const status = http[2]!;
+    if (/pending approval/i.test(status))
+      server.attention = "Approve this server in Claude Code, then rerun setup.";
+    else if (/disabled/i.test(status))
+      server.attention = "Enable this server in Claude Code, then rerun setup.";
+    else if (!server.needsSignIn && !/[-✔✓]\s*Connected\s*$/i.test(status)) {
+      server.attention =
+        "Claude Code could not confirm the connection. Check it with /mcp, then rerun setup.";
+    }
+    servers.push(server);
+  }
+  return { servers, names };
+};
+
+export const parseServerScope = (output: string): GlassrayServer["scope"] => {
+  const word = /^\s*Scope:\s*(User|Project|Local)\b/im.exec(output)?.[1]?.toLowerCase();
+  return word === "user" || word === "project" || word === "local" ? word : undefined;
+};
+
+export const parseCodexList = (output: string, mcpUrl: string): ServerList => {
+  const rows: unknown = JSON.parse(output);
+  if (!Array.isArray(rows)) throw new CliError("Codex returned an unreadable server list");
+  const servers: GlassrayServer[] = [];
+  const names = new Set<string>();
+  for (const row of rows) {
+    if (typeof row?.name !== "string") throw new CliError("Codex returned an unnamed server");
+    names.add(row.name); // Disabled and unrelated names must also be protected.
+    if (row.enabled === false || typeof row.transport?.url !== "string") continue;
+    const server = glassrayServer(
+      row.name,
+      row.transport.url,
+      mcpUrl,
+      row.auth_status === "not_logged_in",
+    );
+    if (!server) continue;
+    if (!server.needsSignIn && !["o_auth", "oauth", "bearer_token"].includes(row.auth_status)) {
+      server.attention =
+        "Codex could not confirm authentication. Check the server in /mcp, then rerun setup.";
+    }
+    servers.push(server);
+  }
+  return { servers, names };
+};
+
+export const listServers = async (agent: Agent, mcpUrl: string): Promise<ServerList> => {
+  const args = agent === "claude" ? ["mcp", "list"] : ["mcp", "list", "--json"];
+  const result = await runAgent(agent, args);
+  if (!result.ok)
+    throw new CliError(
+      `${agent} ${args.join(" ")} failed; check the agent's configuration and rerun setup`,
+    );
+  if (agent === "codex") {
+    const list = parseCodexList(result.stdout, mcpUrl);
+    if (list.servers.length) {
+      const config = await codexConfig();
+      for (const server of list.servers) {
+        const source = config.origins[`mcp_servers.${server.name}.url`]?.name;
+        if (source?.type === "user" && !source.profile) server.scope = "user";
+        if (source?.type === "project") server.scope = "project";
+      }
+    }
+    return list;
+  }
+  const list = parseMcpList(result.stdout, mcpUrl);
+  await Promise.all(
+    list.servers.map(async (server) => {
+      const got = await runAgent("claude", ["mcp", "get", server.name]);
+      if (got.ok) server.scope = parseServerScope(got.stdout);
+    }),
+  );
+  return list;
+};
+
+export const addServer = async (agent: Agent, name: string, url: string): Promise<void> => {
+  if (agent === "codex") {
+    await codexConfig({ name, url });
+  } else {
+    const added = await runAgent("claude", [
+      "mcp",
+      "add",
+      "--transport",
+      "http",
+      "--scope",
+      "user",
+      name,
+      url,
+    ]);
+    if (!added.ok)
+      throw new CliError(
+        `could not add ${name}: ${(added.stderr || added.stdout).trim().split("\n").at(-1) || "claude mcp add failed"}`,
+      );
+  }
+};

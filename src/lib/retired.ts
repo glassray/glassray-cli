@@ -13,16 +13,17 @@ const COACH_GONE = "Glassray Coach, the local edition, was retired, and its comm
 
 /** Retired command → what to use now. */
 export const RETIRED_COMMANDS: Record<string, string> = {
-  // Setup steps the agent plugin's tracing skill does now.
-  init: `the bundled skill was replaced by the Glassray agent plugin: ${USE_SETUP}`,
-  instrument: `the agent plugin's tracing skill wires the SDK now: ${USE_SETUP}`,
-  verify: `the agent plugin's tracing skill checks that a trace lands: ${USE_SETUP}`,
-  detect: `the agent plugin's tracing skill inspects the repo: ${USE_SETUP}`,
+  // Setup steps the Glassray tracing skill does now.
+  init: `tracing setup now runs in your coding agent: ${USE_SETUP}`,
+  instrument: `the Glassray tracing skill wires the SDK now: ${USE_SETUP}`,
+  verify: `the Glassray tracing skill checks that a trace lands: ${USE_SETUP}`,
+  detect: `the Glassray tracing skill inspects the repo: ${USE_SETUP}`,
   // Thin wrappers around the dashboard.
   connect: "connect trace sources, Slack and GitHub in the dashboard at https://app.glassray.ai.",
   status: "see sources and trace counts in the dashboard at https://app.glassray.ai.",
   doctor: "there is no local server to check any more; `glassray whoami` confirms a key works.",
-  upgrade: "update with `npm i -g @glassray/cli@latest`, or run it with `npx @glassray/cli@latest`.",
+  upgrade:
+    "update with `npm i -g @glassray/cli@latest`, or run it with `npx @glassray/cli@latest`.",
   // Glassray Coach.
   start: COACH_GONE,
   traces: COACH_GONE,

@@ -11,43 +11,20 @@ agent.
 npx @glassray/cli setup
 ```
 
-It installs the [Glassray plugin](https://github.com/glassray/agent-plugin) into Claude Code,
-which brings the Glassray MCP server and the skills (set up tracing, investigate traces, build and
-calibrate evaluators, test a fix). Then it tells you which server to sign in to and what to ask
-your agent first. Your agent does the rest.
+Requires Node 20.6+ and either `claude` or `codex` on your PATH. With both installed,
+setup connects both. The Glassray MCP server supplies skills for tracing, investigation,
+evaluators and testing fixes through its `get_skill` tool.
 
 ## What `setup` does
 
-Requires **Node 20.6+** and [Claude Code](https://claude.com/claude-code) on your PATH.
+1. Lists the Glassray connections visible to each agent.
+2. Offers to add a named connection for a second organization. You pick once for both agents.
+3. Registers the server URL in each agent's user configuration, reusing matching connections.
+4. Opens each agent's browser sign-in when authentication is needed. Choose your organization
+   and project there, then open a new agent session.
 
-1. Finds Claude Code and looks at the Glassray MCP servers it already has.
-2. Installs the plugin, or updates it when it is already there:
-   `claude plugin marketplace add glassray/agent-plugin`, then
-   `claude plugin install glassray@glassray-skills`.
-3. Optionally adds a second server pinned to another organization (see below).
-4. Signs you in: it runs `claude mcp login plugin:glassray:glassray`, so your browser opens on
-   Glassray's sign-in. Sign in or sign up, pick the organization and the project, and you are
-   done. It does the same for a pinned server it just added, and skips any server you are
-   already signed in to.
-5. Prints the last step: open Claude Code and ask it what you need, with an example for each
-   of the five things people do with it (set up tracing, investigate recent issues, measure a
-   known issue, make a fix, check a fix will work).
-
-The sign-in only runs with a person at the terminal. In a script, with `--json`, or with
-`--no-login`, `setup` prints the steps instead: `/mcp` in Claude Code, or
-`claude mcp login <server>`.
-
-It writes the server URL only. **No key is written anywhere**: sign-in is OAuth, in Claude Code.
-Running it again is safe; it updates the plugin and changes nothing else.
-
-Without Claude Code it installs nothing, prints the same result by hand for Codex and other
-agents, and exits with an error.
-
-### If you already added a Glassray server by hand
-
-Claude Code hides a plugin's MCP server when a server you added yourself uses the same URL.
-`setup` tells you when that is the case, names the server you will sign in to, and shows the
-command that removes your entry if you would rather use the plugin's server.
+In a script, with `--json`, or with `--no-login`, setup leaves sign-in to you. Use
+`claude mcp login <name>` or `codex mcp login <name>` for that agent's connection.
 
 ### Two organizations
 
@@ -62,25 +39,25 @@ asks whether you want this; `--yes` skips the question.
 
 Without `--org`, an interactive run that gets a yes lists your organizations by name and lets
 you pick one, type an id, or add nothing. For that it signs you in in the browser first (the
-device grant `login` uses), only to read the list: no key is made or stored. The server is named
-after the organization (`glassray-acme`; the end of the id is added when that name is taken).
+device grant `login` uses), only to read the list: no key is made or stored. It then offers a name
+for the server made from the organization's (`glassray-acme`; the end of the id is added when
+that name is taken): Enter keeps it, or type your own. The server is added for every repo on the
+machine. Before asking, the run lists the Glassray servers each agent already has, each with
+its organization pin and where it is kept (every repo, this repo only, this folder only).
 With `--no-login`, on a deployment that cannot list organizations, or when the sign-in does not
 finish, it asks for the id and says where to find it.
 
-`setup` cannot tell which organization an unpinned server is signed in to (that lives in Claude
-Code), so it never guesses.
+`setup` cannot tell which organization an unpinned server is signed in to (that lives in the agent), so it never guesses.
 
 ### Another deployment
 
-With `--endpoint <url>` (or `GLASSRAY_APP_URL`) `setup` still installs the plugin for its skills,
-but the plugin's own server always points at `https://app.glassray.ai`. So it also adds a server
-for that deployment, named after its host (`glassray-localhost`), and tells you to sign in to
-that one.
+Use `--endpoint <url>` or `GLASSRAY_APP_URL` to connect both agents to a different deployment.
+Setup names the connection after its host (for example, `glassray-localhost`).
 
 ## Commands
 
 ```
-glassray setup                 Install or update the Glassray plugin in Claude Code
+glassray setup                 Connect Claude Code and Codex to Glassray over MCP
         --org <id>             Also add a server pinned to that organization
         --name <name>          The name of that server (default: glassray-<end of the id>)
         --yes                  Do not ask questions
@@ -138,7 +115,7 @@ dashboard.
 Earlier versions had more commands. Each still answers with one line saying it is retired and
 what to use now, and exits with an error, so a script that still calls one fails loudly:
 
-- `init`, `instrument`, `verify`, `detect`: the plugin's tracing skill does this now. Run
+- `init`, `instrument`, `verify`, `detect`: the Glassray tracing skill does this now. Run
   `glassray setup`, then ask your agent to set up Glassray tracing.
 - `connect`, `status`, `doctor`, `upgrade`: use the dashboard; update with
   `npm i -g @glassray/cli@latest`.
@@ -154,7 +131,7 @@ only the package name in a single HTTPS request (opt out with `GLASSRAY_NO_UPDAT
 ## Docs
 
 - **[Set up with the CLI](https://glassray.ai/docs/cli/setup)**
-- **[Connect over MCP](https://glassray.ai/docs/mcp-server)**: the plugin, the server and its tools
+- **[Connect over MCP](https://glassray.ai/docs/mcp-server)**: the server and its tools
 - **[DEVELOPMENT.md](./DEVELOPMENT.md)**: contributing, layout, publishing
 
 ## License
