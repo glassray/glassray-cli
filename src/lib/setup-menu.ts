@@ -91,16 +91,26 @@ export function setupLoading(title: string, text: string): SetupLoading {
     stderr.off("resize", draw);
     process.off("exit", stop);
     process.off("SIGINT", interrupt);
+    process.off("SIGTERM", terminate);
+    process.off("SIGHUP", hangup);
     stderr.write("\x1b[?25h\x1b[?1049l");
   };
-  /** Ctrl+C while loading: restore the terminal before exiting, as the menu does. */
-  const interrupt = (): void => {
+  /** Restore the terminal, then exit with the code the menu uses for the same signal. */
+  const quit = (text: string, code: number): void => {
     stop();
-    stderr.write("Setup cancelled.\n");
-    process.exit(130);
+    stderr.write(text + "\n");
+    process.exit(code);
   };
+  /** Ctrl+C while loading. */
+  const interrupt = (): void => quit("Setup cancelled.", 130);
+  /** Stopped (SIGTERM): Node's default exit would skip the exit listener and leave the cursor hidden. */
+  const terminate = (): void => quit("Setup stopped.", 143);
+  /** The terminal closed (SIGHUP). */
+  const hangup = (): void => quit("Terminal closed.", 129);
   process.once("exit", stop);
   process.once("SIGINT", interrupt);
+  process.once("SIGTERM", terminate);
+  process.once("SIGHUP", hangup);
   stderr.on("resize", draw);
   stderr.write("\x1b[?1049h\x1b[?25l");
   draw();

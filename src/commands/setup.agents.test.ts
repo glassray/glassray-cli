@@ -324,3 +324,44 @@ it("removes a broken connection from the menu, then shows what is left", async (
     });
   }
 });
+
+it("drops a removed connection even when rereading the agent fails", async () => {
+  vi.clearAllMocks();
+  const { setupMenu } = await import("../lib/setup-menu.js");
+  const streams = [process.stdin, process.stdout, process.stderr];
+  const descriptors = streams.map((s) => Object.getOwnPropertyDescriptor(s, "isTTY"));
+  streams.forEach((s) => Object.defineProperty(s, "isTTY", { value: true, configurable: true }));
+  const endpoint = "https://app.glassray.ai";
+  const server = {
+    name: "glassray",
+    url: endpoint + "/api/public/mcp",
+    needsSignIn: true,
+    kind: "manual" as const,
+    scope: "user" as const,
+  };
+  let reads = 0;
+  vi.mocked(runAgent).mockResolvedValue({ ok: true, stdout: "1", stderr: "", missing: false });
+  vi.mocked(listServers).mockImplementation(async (agent) => {
+    if (agent === "codex") return { servers: [], names: new Set() };
+    if (reads++ > 0) throw new Error("claude mcp list failed");
+    return { servers: [structuredClone(server)], names: new Set(["glassray"]) };
+  });
+  vi.mocked(removeServer).mockResolvedValue();
+  vi.mocked(setupMenu)
+    .mockResolvedValueOnce(3) // Remove a connection (after Add, Connect Codex, Finish sign-in)
+    .mockResolvedValueOnce(0) // glassray
+    .mockResolvedValueOnce(0) // Remove
+    .mockResolvedValueOnce(0) // Back, from the reread error
+    .mockResolvedValueOnce("esc");
+  try {
+    await cmdSetup({ endpoint, json: false } as Context, []).catch(() => {});
+    const menus = vi.mocked(setupMenu).mock.calls.map(([menu]) => menu);
+    expect(menus[3]?.title).toBe("Removed glassray, but could not reread Claude Code");
+    expect(menus[4]?.choices).toEqual(["Connect Glassray"]);
+  } finally {
+    streams.forEach((s, i) => {
+      if (descriptors[i]) Object.defineProperty(s, "isTTY", descriptors[i]!);
+      else Reflect.deleteProperty(s, "isTTY");
+    });
+  }
+});

@@ -549,19 +549,29 @@ async function removeConnection(hosts: FoundAgent[], mcpUrl: string): Promise<vo
   });
   if (confirmed !== 0) return;
   const working = setupLoading("Remove a connection", `Removing ${server.name} from ${label}`);
-  try {
-    await removeServer(host.agent, server);
-    host.list = await listServers(host.agent, mcpUrl);
-    await loadConnectionContexts(host.agent, host.list.servers, host.contextCache);
-  } catch (err) {
+  /** Leave the loading screen and say what went wrong on a screen of its own. */
+  const report = async (title: string, err: unknown): Promise<void> => {
     working.stop();
     await setupMenu({
-      title: `Could not remove ${server.name}`,
+      title,
       lines: [message(err)],
       choices: ["Back"],
       shortcuts: { esc: "back" },
     });
-    return;
+  };
+  try {
+    await removeServer(host.agent, server);
+  } catch (err) {
+    return report(`Could not remove ${server.name}`, err);
+  }
+  // Removed: drop it now, so a failed reread below cannot leave it listed.
+  host.list.servers = host.list.servers.filter((s) => s !== server);
+  host.list.names.delete(server.name);
+  try {
+    host.list = await listServers(host.agent, mcpUrl);
+    await loadConnectionContexts(host.agent, host.list.servers, host.contextCache);
+  } catch (err) {
+    return report(`Removed ${server.name}, but could not reread ${label}`, err);
   }
   working.stop();
 }
