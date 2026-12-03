@@ -138,9 +138,6 @@ async function readClaudeContexts(
             if (
               entry.config?.url !== server.url ||
               !["connected", "cached"].includes(entry.status) ||
-              targets.some(
-                (other) => other.name !== server.name && toolPrefix(other.name) === prefix,
-              ) ||
               entries.some(
                 (e) =>
                   typeof e?.name === "string" &&
@@ -174,14 +171,48 @@ async function readClaudeContexts(
   }
 }
 
+/** One agent's lookup results for this setup run, including unavailable connections. */
+export type ConnectionCache = Map<string, Pick<GlassrayServer, "context" | "attention">>;
+
+function connectionKey(server: GlassrayServer): string {
+  return JSON.stringify([
+    server.name,
+    server.url,
+    server.kind,
+    server.scope,
+    server.organizationId,
+    server.projectPin,
+    server.needsSignIn,
+    server.attention,
+  ]);
+}
+
 /** A context lookup is optional. A client without the control API still supports setup. */
 export async function loadConnectionContexts(
   agent: Agent,
   servers: GlassrayServer[],
+  cache?: ConnectionCache,
 ): Promise<void> {
-  const targets = servers.filter(
-    (server) => !server.needsSignIn && (agent === "codex" || !server.attention),
-  );
+  const keys = new Map<GlassrayServer, string>();
+  for (const server of servers) {
+    if (server.needsSignIn || (agent === "claude" && server.attention)) continue;
+    if (
+      agent === "claude" &&
+      servers.some(
+        (other) => other !== server && toolPrefix(other.name) === toolPrefix(server.name),
+      )
+    )
+      continue;
+    const key = connectionKey(server);
+    const prior = cache?.get(key);
+    if (prior) {
+      if (prior.context) server.context = prior.context;
+      if (!prior.attention) delete server.attention;
+    } else {
+      keys.set(server, key);
+    }
+  }
+  const targets = [...keys.keys()];
   if (!targets.length) return;
   try {
     const contexts =
@@ -203,5 +234,10 @@ export async function loadConnectionContexts(
     }
   } catch {
     // Keep names unavailable when the agent is offline or uses an older protocol.
+  } finally {
+    if (cache)
+      for (const [server, key] of keys) {
+        cache.set(key, { context: server.context, attention: server.attention });
+      }
   }
 }

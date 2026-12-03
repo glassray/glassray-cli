@@ -14,7 +14,7 @@ import { boolFlag, parseCommand, strFlag, type Context } from "../lib/context.js
 import { CliError } from "../lib/errors.js";
 import { runDeviceAuth } from "../lib/device-auth.js";
 import { getConfig, getOrgs, orgListSupport } from "../lib/http.js";
-import { loadConnectionContexts } from "../lib/connection-context.js";
+import { loadConnectionContexts, type ConnectionCache } from "../lib/connection-context.js";
 import { setupMenu } from "../lib/setup-menu.js";
 import { confirm, pick, prompt } from "../lib/prompt.js";
 import {
@@ -370,6 +370,7 @@ interface FoundAgent {
   agent: Agent;
   version: string;
   list: ServerList;
+  contextCache: ConnectionCache;
 }
 interface AgentResult {
   agent: "claude-code" | "codex";
@@ -467,7 +468,7 @@ async function setupAgent(
   try {
     const after = await listServers(agent, mcpUrl);
     result.servers = after.servers;
-    await loadConnectionContexts(agent, result.servers);
+    await loadConnectionContexts(agent, result.servers, host.contextCache);
   } catch (err) {
     errors.push(`${label} could not verify its connections: ${message(err)}`);
     // Keep the manual recovery steps, but don't launch OAuth against an alias we couldn't recheck.
@@ -531,6 +532,7 @@ export const cmdSetup = async (ctx: Context, args: string[]): Promise<void> => {
         agent,
         version: version.stdout.trim().split("\n")[0] ?? "",
         list: await listServers(agent, mcpUrl),
+        contextCache: new Map(),
       };
     }),
   );
@@ -540,7 +542,9 @@ export const cmdSetup = async (ctx: Context, args: string[]): Promise<void> => {
     else if (entry.value) hosts.push(entry.value);
   }
   if (!ctx.json)
-    await Promise.all(hosts.map((host) => loadConnectionContexts(host.agent, host.list.servers)));
+    await Promise.all(
+      hosts.map((host) => loadConnectionContexts(host.agent, host.list.servers, host.contextCache)),
+    );
   look.stop();
   const inventory = (details = false) =>
     hosts.flatMap((host) => [
