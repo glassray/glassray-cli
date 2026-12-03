@@ -93,10 +93,16 @@ it("reads fish and quoted assignments, and skips values it cannot know", () => {
     'echo "$CLAUDE_CONFIG_DIR is set"',
     "CLAUDE_CONFIG_DIR=$(pick-dir) claude",
     "CLAUDE_CONFIG_DIR=relative/dir claude",
+    "echo ready # CLAUDE_CONFIG_DIR=/srv/archived",
+    "  # CLAUDE_CONFIG_DIR=/srv/indented",
+    `echo "a # b" 'c # d' it\\'s; CLAUDE_CONFIG_DIR=/srv/after-quotes claude # CLAUDE_CONFIG_DIR=/srv/no`,
+    "CLAUDE_CONFIG_DIR=/srv/with#hash claude",
   ].join("\n");
   expect(homesInShellFile(text, "CLAUDE_CONFIG_DIR", "/home/me")).toEqual([
     "/home/me/.claude-fish",
     "/home/me/My Claude",
+    "/srv/after-quotes",
+    "/srv/with#hash",
   ]);
 });
 
@@ -126,4 +132,16 @@ it("builds the environment for a directory without touching the other agent's va
     CODEX_HOME: "/c",
     PATH: "/bin",
   });
+});
+
+it("keeps a directory whose configuration is there but cannot be read, so setup reports it", async () => {
+  await writeFile(join(home, ".claude.json"), JSON.stringify({ numStartups: 1 }));
+  await mkdir(join(home, ".claude-broken"));
+  await writeFile(join(home, ".claude-broken", ".claude.json"), "{ not json");
+  await mkdir(join(home, ".claude-locked", ".claude.json"), { recursive: true });
+  expect(await findAgentHomes("claude", { env: {}, userHome: home })).toEqual([
+    { home: "", asked: true },
+    { home: join(home, ".claude-broken"), asked: false },
+    { home: join(home, ".claude-locked"), asked: false },
+  ]);
 });

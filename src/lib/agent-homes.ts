@@ -39,7 +39,11 @@ const SHELL_FILES = [
 const defaultDirectory = (agent: Agent, userHome: string): string =>
   agent === "claude" ? userHome : join(userHome, DIRECTORY.codex);
 
-/** Whether an agent has been run with this directory. An empty or leftover folder has not. */
+/**
+ * Whether an agent has been run with this directory. An empty or leftover folder has not.
+ * A configuration file that is there but cannot be read counts as used, so that setup
+ * tries the directory and reports the failure instead of passing over it in silence.
+ */
 async function used(agent: Agent, dir: string): Promise<boolean> {
   if (agent === "codex") {
     for (const file of ["config.toml", "auth.json"]) {
@@ -55,9 +59,24 @@ async function used(agent: Agent, dir: string): Promise<boolean> {
       (typeof numStartups === "number" && numStartups > 0) ||
       (projects !== null && typeof projects === "object" && Object.keys(projects).length > 0)
     );
-  } catch {
-    return false;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code !== "ENOENT";
   }
+}
+
+/** A line of shell without its comment: a `#` that starts a word outside quotes ends the line. */
+function withoutComment(line: string): string {
+  let quote = "";
+  for (let i = 0; i < line.length; i++) {
+    const char = line[i]!;
+    if (quote) {
+      if (char === "\\" && quote === '"') i++;
+      else if (char === quote) quote = "";
+    } else if (char === "\\") i++;
+    else if (char === '"' || char === "'") quote = char;
+    else if (char === "#" && (i === 0 || /\s/.test(line[i - 1]!))) return line.slice(0, i);
+  }
+  return line;
 }
 
 /** The directories a shell file assigns to `variable`. Only `~` and `$HOME` are expanded. */
@@ -68,8 +87,7 @@ export function homesInShellFile(text: string, variable: string, userHome: strin
     "g",
   );
   for (const line of text.split("\n")) {
-    if (line.trimStart().startsWith("#")) continue;
-    for (const match of line.matchAll(assignment)) {
+    for (const match of withoutComment(line).matchAll(assignment)) {
       const value = (match[1] ?? match[2] ?? match[3] ?? "")
         .replace(/^~(?=$|\/)/, userHome)
         .replace(/\$\{HOME\}|\$HOME\b/g, userHome);

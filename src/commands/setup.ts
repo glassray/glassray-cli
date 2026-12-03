@@ -578,14 +578,31 @@ async function removeConnection(hosts: FoundAgent[], mcpUrl: string): Promise<vo
   } catch (err) {
     return report(`Could not remove ${server.name}`, err);
   }
+  // A connection saved in the repo is one entry that every configuration of the agent lists.
+  const affected =
+    server.scope === "project"
+      ? [host, ...hosts.filter((other) => other !== host && other.agent === host.agent)]
+      : [host];
   // Removed: drop it now, so a failed reread below cannot leave it listed.
-  host.list.servers = host.list.servers.filter((s) => s !== server);
-  host.list.names.delete(server.name);
-  try {
-    host.list = await listServers(host.agent, mcpUrl, host.home);
-    await loadConnectionContexts(host.agent, host.list.servers, host.contextCache, host.home);
-  } catch (err) {
-    return report(`Removed ${server.name}, but could not reread ${label}`, err);
+  for (const other of affected) {
+    other.list.servers = other.list.servers.filter(
+      (s) => s !== server && !(other !== host && s.scope === "project" && s.name === server.name),
+    );
+    if (!other.list.servers.some((s) => s.name === server.name))
+      other.list.names.delete(server.name);
+  }
+  for (const other of affected) {
+    try {
+      other.list = await listServers(other.agent, mcpUrl, other.home);
+      await loadConnectionContexts(
+        other.agent,
+        other.list.servers,
+        other.contextCache,
+        other.home,
+      );
+    } catch (err) {
+      return report(`Removed ${server.name}, but could not reread ${other.label}`, err);
+    }
   }
   working.stop();
 }

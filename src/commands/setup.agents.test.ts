@@ -480,3 +480,63 @@ it("signs in to each configuration directory and names it in the leftover comman
     });
   }
 });
+
+it("drops a removed repo connection from the agent's other configuration directories too", async () => {
+  vi.clearAllMocks();
+  const { setupMenu } = await import("../lib/setup-menu.js");
+  const streams = [process.stdin, process.stdout, process.stderr];
+  const descriptors = streams.map((s) => Object.getOwnPropertyDescriptor(s, "isTTY"));
+  streams.forEach((s) => Object.defineProperty(s, "isTTY", { value: true, configurable: true }));
+  const endpoint = "https://app.glassray.ai";
+  const pool = "/home/me/.claude-pool";
+  const shared = {
+    name: "glassray",
+    url: endpoint + "/api/public/mcp",
+    needsSignIn: true,
+    kind: "manual" as const,
+    scope: "project" as const,
+  };
+  let removed = false;
+  vi.mocked(runAgent).mockImplementation(async (agent) => ({
+    ok: agent === "claude",
+    missing: agent === "codex",
+    stdout: "1",
+    stderr: "",
+  }));
+  vi.mocked(findAgentHomes).mockResolvedValueOnce([
+    { home: "", asked: true },
+    { home: pool, asked: false },
+  ]);
+  vi.mocked(listServers).mockImplementation(async () =>
+    removed
+      ? { servers: [], names: new Set() }
+      : { servers: [structuredClone(shared)], names: new Set(["glassray"]) },
+  );
+  vi.mocked(removeServer).mockImplementation(async () => {
+    removed = true;
+  });
+  vi.mocked(setupMenu)
+    .mockResolvedValueOnce(2) // Remove a connection (after Add, Finish sign-in)
+    .mockResolvedValueOnce(0) // the default directory's entry
+    .mockResolvedValueOnce(0) // Remove
+    .mockResolvedValueOnce("esc");
+  try {
+    await cmdSetup({ endpoint, json: false } as Context, []).catch(() => {});
+    const menus = vi.mocked(setupMenu).mock.calls.map(([menu]) => menu);
+    expect(menus[1]?.choices).toHaveLength(2);
+    expect(removeServer).toHaveBeenCalledTimes(1);
+    // Both directories are reread straight after the removal (the first two reads are the inventory).
+    expect(
+      vi
+        .mocked(listServers)
+        .mock.calls.slice(2, 4)
+        .map((call) => call[2]),
+    ).toEqual(["", pool]);
+    expect(menus[3]?.choices).toEqual(["Connect Glassray"]);
+  } finally {
+    streams.forEach((s, i) => {
+      if (descriptors[i]) Object.defineProperty(s, "isTTY", descriptors[i]!);
+      else Reflect.deleteProperty(s, "isTTY");
+    });
+  }
+});
