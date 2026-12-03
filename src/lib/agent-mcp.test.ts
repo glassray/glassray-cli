@@ -160,3 +160,17 @@ it("detects a Windows CLI shim from PATH and PATHEXT even when the other agent i
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+it("says in a few words why a Claude connection is not working", () => {
+  const rows = [
+    `glassray: ${MCP_URL} (HTTP) - ✘ Failed to connect — Server rejected the configured Authorization header (HTTP 401).`,
+    " └ [Warning] [glassray] mcpServers.glassray: Missing environment variables: GLASSRAY_TOKEN",
+    `other: ${MCP_URL}?org=org_A (HTTP) - ✘ Failed to connect — Server rejected the configured Authorization header (HTTP 401).`,
+    `down: ${MCP_URL}?org=org_B (HTTP) - ✘ Failed to connect`,
+  ];
+  expect(parseMcpList(rows.join("\n"), MCP_URL).servers.map((s) => s.problem)).toEqual([
+    "GLASSRAY_TOKEN is not set",
+    "its saved key was rejected",
+    "can't connect",
+  ]);
+});

@@ -6,6 +6,7 @@ import {
   isValidServerName,
   listServers,
   pinnedServerUrl,
+  removeServer,
   type GlassrayServer,
   type ServerList,
 } from "../lib/agent-mcp.js";
@@ -15,7 +16,7 @@ import { CliError } from "../lib/errors.js";
 import { runDeviceAuth } from "../lib/device-auth.js";
 import { getConfig, getOrgs, orgListSupport } from "../lib/http.js";
 import { loadConnectionContexts, type ConnectionCache } from "../lib/connection-context.js";
-import { setupMenu } from "../lib/setup-menu.js";
+import { setupLoading, setupMenu } from "../lib/setup-menu.js";
 import { confirm, pick, prompt } from "../lib/prompt.js";
 import {
   banner,
@@ -354,9 +355,12 @@ export function connectionLines(
   const displayProject = project?.name ?? project?.id ?? server.projectPin;
   const missing = server.needsSignIn ? "sign-in needed" : "unavailable";
   const scope = scopeWords(server.scope);
+  const broken = server.attention && !server.context;
   const lines = [
     [server.name, scope].filter(Boolean).join("  ·  "),
-    `  Org: ${displayOrg ?? missing}   Project: ${displayProject ?? missing}`,
+    broken
+      ? `  Not working: ${server.problem ?? "not confirmed"}`
+      : `  Org: ${displayOrg ?? missing}   Project: ${displayProject ?? missing}`,
   ];
   if (details && (orgId || project?.id || server.projectPin)) {
     lines.push("  " + [orgId, project?.id ?? server.projectPin].filter(Boolean).join("   "));
@@ -493,6 +497,85 @@ async function setupAgent(
   return { result, canStartLogin: true };
 }
 
+/** The main-menu action that removes a connection. */
+const REMOVE_ACTION = "Remove a connection";
+/** The main-menu action that leaves setup with the connections as they are. */
+const DONE_ACTION = "Done";
+/** The main-menu action that connects another organization. */
+const ADD_ORG_ACTION = "Add an organization";
+/** The main-menu action that signs in connections still waiting for it. */
+const SIGN_IN_ACTION = "Finish sign-in";
+
+/**
+ * Let the person pick one connection and remove it from its agent, then reread
+ * that agent's connections so the main menu shows what is left. A plugin's
+ * connection is listed but not removed here: the plugin would add it back.
+ */
+async function removeConnection(hosts: FoundAgent[], mcpUrl: string): Promise<void> {
+  const entries = hosts.flatMap((host) => host.list.servers.map((server) => ({ host, server })));
+  const picked = await setupMenu({
+    title: "Remove a connection",
+    lines: ["Choose the connection to remove."],
+    choices: entries.map(({ host, server }) => {
+      const where = scopeWords(server.scope);
+      const state = server.attention && !server.context ? "not working" : "";
+      return [agentLabel(host.agent), server.name, where, state].filter(Boolean).join("  ·  ");
+    }),
+    shortcuts: { esc: "back" },
+  });
+  if (typeof picked !== "number") return;
+  const { host, server } = entries[picked]!;
+  const label = agentLabel(host.agent);
+  if (server.kind === "plugin") {
+    await setupMenu({
+      title: `${server.name} comes from a plugin`,
+      lines: [`Turn off the Glassray plugin in ${label} to remove it.`],
+      choices: ["Back"],
+      shortcuts: { esc: "back" },
+    });
+    return;
+  }
+  const confirmed = await setupMenu({
+    title: `Remove ${server.name} from ${label}?`,
+    lines:
+      server.scope === "project"
+        ? ["It is saved in this repo's .mcp.json, which may be shared with your team."]
+        : server.scope === "local"
+          ? ["It is saved for this folder only."]
+          : ["It is saved for every repo."],
+    choices: ["Remove", "Cancel"],
+    initial: 1,
+    shortcuts: { esc: "back" },
+  });
+  if (confirmed !== 0) return;
+  const working = setupLoading("Remove a connection", `Removing ${server.name} from ${label}`);
+  /** Leave the loading screen and say what went wrong on a screen of its own. */
+  const report = async (title: string, err: unknown): Promise<void> => {
+    working.stop();
+    await setupMenu({
+      title,
+      lines: [message(err)],
+      choices: ["Back"],
+      shortcuts: { esc: "back" },
+    });
+  };
+  try {
+    await removeServer(host.agent, server);
+  } catch (err) {
+    return report(`Could not remove ${server.name}`, err);
+  }
+  // Removed: drop it now, so a failed reread below cannot leave it listed.
+  host.list.servers = host.list.servers.filter((s) => s !== server);
+  host.list.names.delete(server.name);
+  try {
+    host.list = await listServers(host.agent, mcpUrl);
+    await loadConnectionContexts(host.agent, host.list.servers, host.contextCache);
+  } catch (err) {
+    return report(`Removed ${server.name}, but could not reread ${label}`, err);
+  }
+  working.stop();
+}
+
 export const cmdSetup = async (ctx: Context, args: string[]): Promise<void> => {
   const { values } = parseCommand(args, {
     org: { type: "string" },
@@ -519,7 +602,8 @@ export const cmdSetup = async (ctx: Context, args: string[]): Promise<void> => {
     process.stderr.isTTY === true;
   if (!ctx.json && !wizard) banner("glassray setup", "Connect your coding agents to Glassray.");
   if (ctx.endpoint !== DEFAULT_ENDPOINT) info(`Glassray deployment: ${ctx.endpoint}`);
-  const look = spinner("Checking Claude Code and Codex for existing MCP connections");
+  const lookText = "Checking Claude Code and Codex for existing MCP connections";
+  const look = wizard ? setupLoading("Set up Glassray", lookText) : spinner(lookText);
   const errors: string[] = [];
   const hosts: FoundAgent[] = [];
   const agents = ["claude", "codex"] as const;
@@ -554,7 +638,7 @@ export const cmdSetup = async (ctx: Context, args: string[]): Promise<void> => {
         : ["  No Glassray server yet."]),
       "",
     ]);
-  const hasServers = hosts.some((host) => host.list.servers.length);
+  let hasServers = hosts.some((host) => host.list.servers.length);
   let pin: PinnedChoice | null = null;
   let existingOnly = false;
   const choosePin = () =>
@@ -569,13 +653,30 @@ export const cmdSetup = async (ctx: Context, args: string[]): Promise<void> => {
         noLogin,
       },
     );
-  const missingAgents = hosts.filter((h) => !h.list.servers.length).map((h) => agentLabel(h.agent));
-  const hasPending = hosts.some((h) => h.list.servers.some((s) => s.needsSignIn));
-  const actions = ["Keep these connections", "Add an organization"];
-  if (missingAgents.length) actions.push("Connect " + missingAgents.join(" and "));
-  if (hasPending && !noLogin) actions.push("Finish sign-in");
+  /** The main menu's actions for the connections as they are now. */
+  const menuActions = (): string[] => {
+    const missingAgents = hosts
+      .filter((h) => !h.list.servers.length)
+      .map((h) => agentLabel(h.agent));
+    const hasPending = hosts.some((h) => h.list.servers.some((s) => s.needsSignIn));
+    const actions = [ADD_ORG_ACTION];
+    if (missingAgents.length) actions.push("Connect " + missingAgents.join(" and "));
+    if (hasPending && !noLogin) actions.push(SIGN_IN_ACTION);
+    actions.push(REMOVE_ACTION, DONE_ACTION);
+    return actions;
+  };
   if (wizard && hosts.length) {
     for (;;) {
+      hasServers = hosts.some((host) => host.list.servers.length);
+      const actions = menuActions();
+      const broken = hosts.some((h) => h.list.servers.some((s) => s.attention && !s.context));
+      const pending = actions.indexOf(SIGN_IN_ACTION);
+      // Start on what most needs doing: remove a broken connection, finish a sign-in, else done.
+      const initial = broken
+        ? actions.indexOf(REMOVE_ACTION)
+        : pending >= 0
+          ? pending
+          : actions.indexOf(DONE_ACTION);
       const choice = await setupMenu({
         title: "Set up Glassray",
         lines: hasServers
@@ -585,6 +686,7 @@ export const cmdSetup = async (ctx: Context, args: string[]): Promise<void> => {
               "You haven’t added a Glassray server yet.",
             ],
         choices: hasServers ? actions : ["Connect Glassray"],
+        initial: hasServers ? initial : 0,
         shortcuts: hasServers ? { d: "project details" } : undefined,
       });
       if (choice === "d") {
@@ -596,9 +698,10 @@ export const cmdSetup = async (ctx: Context, args: string[]): Promise<void> => {
         });
         continue;
       }
-      if (hasServers && choice === 0) {
+      const action = hasServers && typeof choice === "number" ? actions[choice] : undefined;
+      if (action === DONE_ACTION) {
         if (errors.length) throw new CliError(errors.join("\n"));
-        info("Kept your Glassray connections.");
+        info("Your Glassray connections are unchanged.");
         for (const host of hosts)
           for (const server of host.list.servers) {
             if (server.needsSignIn) detail(`Sign in with ${host.agent} mcp login ${server.name}`);
@@ -606,12 +709,15 @@ export const cmdSetup = async (ctx: Context, args: string[]): Promise<void> => {
           }
         return;
       }
-      if (hasServers && choice === 1) {
+      if (action === REMOVE_ACTION) {
+        await removeConnection(hosts, mcpUrl);
+        continue;
+      }
+      if (action === ADD_ORG_ACTION) {
         pin = await choosePin();
         if (!pin) continue;
       }
-      existingOnly =
-        hasServers && typeof choice === "number" && actions[choice] === "Finish sign-in";
+      existingOnly = action === SIGN_IN_ACTION;
       break;
     }
   } else if (!ctx.json) {
