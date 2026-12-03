@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import type { Context } from "../lib/context.js";
 import { addServer, listServers, removeServer, type ServerList } from "../lib/agent-mcp.js";
+import { findAgentHomes } from "../lib/agent-homes.js";
 import { runAgent, signInToServer } from "../lib/agent-process.js";
 import { confirm } from "../lib/prompt.js";
 import { card, printData } from "../lib/ui.js";
@@ -17,6 +18,12 @@ vi.mock("../lib/http.js", () => ({
   getOrgs: vi.fn(),
 }));
 vi.mock("../lib/agent-process.js", { spy: true });
+// Each agent has only its default configuration, whatever this machine has. Tests that
+// need more override this once.
+vi.mock("../lib/agent-homes.js", async (original) => ({
+  ...(await original<typeof import("../lib/agent-homes.js")>()),
+  findAgentHomes: vi.fn(async () => [{ home: "", asked: true }]),
+}));
 vi.mock("../lib/connection-context.js", () => ({ loadConnectionContexts: vi.fn() }));
 vi.mock("../lib/agent-mcp.js", { spy: true });
 vi.mock("../lib/ui.js", { spy: true });
@@ -80,8 +87,8 @@ it("fills the missing Codex pin and preserves both configurations on rerun", asy
     );
   }
   expect(vi.mocked(addServer).mock.calls).toEqual([
-    ["codex", "glassray-app-glassray-ai", base],
-    ["codex", "acme", base + "?org=" + organizationId],
+    ["codex", "glassray-app-glassray-ai", base, ""],
+    ["codex", "acme", base + "?org=" + organizationId, ""],
   ]);
   expect(signInToServer).not.toHaveBeenCalled();
 });
@@ -110,7 +117,12 @@ it("still registers the requested pin when both base aliases are occupied", asyn
     cmdSetup({ endpoint, json: true } as Context, ["--org", org, "--name", "acme"]),
   ).rejects.toThrow("base registration failed");
   expect(vi.mocked(addServer).mock.calls[0]?.[1]).toBe("glassray-app-glassray-ai-2");
-  expect(addServer).toHaveBeenCalledWith("codex", "acme", endpoint + "/api/public/mcp?org=" + org);
+  expect(addServer).toHaveBeenCalledWith(
+    "codex",
+    "acme",
+    endpoint + "/api/public/mcp?org=" + org,
+    "",
+  );
   expect(printData).toHaveBeenCalledWith(
     expect.objectContaining({
       agent: null,
@@ -156,9 +168,9 @@ it("registers both agents before opening either login and offers to resume a pen
     await cmdSetup({ endpoint, json: false } as Context, []);
     expect(confirm).toHaveBeenLastCalledWith("Resume sign-in for acme in Claude Code?");
     expect(vi.mocked(signInToServer).mock.calls).toEqual([
-      ["claude", "glassray"],
-      ["claude", "acme"],
-      ["codex", "glassray"],
+      ["claude", "glassray", ""],
+      ["claude", "acme", ""],
+      ["codex", "glassray", ""],
     ]);
   } finally {
     streams.forEach((stream, i) => {
@@ -315,6 +327,7 @@ it("removes a broken connection from the menu, then shows what is left", async (
     expect(removeServer).toHaveBeenCalledWith(
       "claude",
       expect.objectContaining({ name: "glassray", scope: "project" }),
+      "",
     );
     expect(menus[3]?.choices).toEqual(["Connect Glassray"]);
   } finally {
@@ -358,6 +371,168 @@ it("drops a removed connection even when rereading the agent fails", async () =>
     const menus = vi.mocked(setupMenu).mock.calls.map(([menu]) => menu);
     expect(menus[3]?.title).toBe("Removed glassray, but could not reread Claude Code");
     expect(menus[4]?.choices).toEqual(["Connect Glassray"]);
+  } finally {
+    streams.forEach((s, i) => {
+      if (descriptors[i]) Object.defineProperty(s, "isTTY", descriptors[i]!);
+      else Reflect.deleteProperty(s, "isTTY");
+    });
+  }
+});
+
+it("sets up every configuration directory an agent has, and leaves an unreadable found one alone", async () => {
+  vi.clearAllMocks();
+  const endpoint = "https://app.glassray.ai";
+  const base = endpoint + "/api/public/mcp";
+  const pool = "/home/me/.claude-pool";
+  const broken = "/home/me/.claude-old";
+  vi.mocked(runAgent).mockImplementation(async (agent) => ({
+    ok: agent === "claude",
+    missing: agent === "codex",
+    stdout: "v1",
+    stderr: "",
+  }));
+  vi.mocked(findAgentHomes).mockResolvedValueOnce([
+    { home: "", asked: true },
+    { home: pool, asked: false },
+    { home: broken, asked: false },
+  ]);
+  // The default directory already has the server; the pool does not.
+  const lists: Record<string, ServerList> = {
+    "": {
+      names: new Set(["glassray"]),
+      servers: [{ name: "glassray", url: base, kind: "manual", needsSignIn: false }],
+    },
+    [pool]: { names: new Set(["linear"]), servers: [] },
+  };
+  vi.mocked(listServers).mockImplementation(async (_agent, _url, home) => {
+    if (home === broken) throw new Error("claude mcp list failed");
+    return structuredClone(lists[home!]!);
+  });
+  vi.mocked(addServer).mockImplementation(async (_agent, name, url, home) => {
+    lists[home!]!.names.add(name);
+    lists[home!]!.servers.push({ name, url, kind: "manual", needsSignIn: true });
+  });
+  vi.mocked(printData).mockImplementation(() => {});
+  await cmdSetup({ endpoint, json: true } as Context, ["--yes"]);
+  expect(vi.mocked(addServer).mock.calls).toEqual([["claude", "glassray", base, pool]]);
+  expect(printData).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      // The top level stays the configuration this shell uses.
+      configDir: null,
+      agents: [
+        expect.objectContaining({ agent: "claude-code", configDir: null, signIn: [] }),
+        expect.objectContaining({ agent: "claude-code", configDir: pool, signIn: ["glassray"] }),
+      ],
+      skipped: ["Claude Code (/home/me/.claude-old): claude mcp list failed"],
+      errors: [],
+    }),
+  );
+});
+
+it("signs in to each configuration directory and names it in the leftover command", async () => {
+  vi.clearAllMocks();
+  const endpoint = "https://app.glassray.ai";
+  const pool = "/home/me/.claude-pool";
+  vi.mocked(runAgent).mockImplementation(async (agent) => ({
+    ok: agent === "claude",
+    missing: agent === "codex",
+    stdout: "v1",
+    stderr: "",
+  }));
+  vi.mocked(findAgentHomes).mockResolvedValueOnce([
+    { home: "", asked: true },
+    { home: pool, asked: false },
+  ]);
+  const lists: Record<string, ServerList> = {
+    "": { names: new Set(), servers: [] },
+    [pool]: { names: new Set(), servers: [] },
+  };
+  vi.mocked(listServers).mockImplementation(async (_a, _u, home) => structuredClone(lists[home!]!));
+  vi.mocked(addServer).mockImplementation(async (_agent, name, url, home) => {
+    lists[home!]!.servers.push({ name, url, kind: "manual", needsSignIn: true });
+  });
+  // The first sign-in finishes; the pool's does not.
+  vi.mocked(signInToServer).mockImplementation(async (_agent, _name, home) => home === "");
+  vi.mocked(confirm).mockResolvedValue(false);
+  const streams = [process.stdin, process.stdout];
+  const previous = streams.map((stream) => Object.getOwnPropertyDescriptor(stream, "isTTY"));
+  for (const stream of streams)
+    Object.defineProperty(stream, "isTTY", { configurable: true, value: true });
+  const variable = process.env.CLAUDE_CONFIG_DIR;
+  delete process.env.CLAUDE_CONFIG_DIR;
+  try {
+    await cmdSetup({ endpoint, json: false } as Context, []);
+    expect(vi.mocked(signInToServer).mock.calls).toEqual([
+      ["claude", "glassray", ""],
+      ["claude", "glassray", pool],
+    ]);
+    const lines = vi.mocked(card).mock.calls.at(-1)![0].join("\n");
+    expect(lines).toContain("Claude Code (default)");
+    expect(lines).toContain("Claude Code (/home/me/.claude-pool)");
+    expect(lines).toContain("CLAUDE_CONFIG_DIR=/home/me/.claude-pool claude mcp login glassray");
+    expect(lines).not.toContain("Sign in with claude mcp login glassray");
+  } finally {
+    if (variable !== undefined) process.env.CLAUDE_CONFIG_DIR = variable;
+    streams.forEach((stream, i) => {
+      const descriptor = previous[i];
+      if (descriptor) Object.defineProperty(stream, "isTTY", descriptor);
+      else Reflect.deleteProperty(stream, "isTTY");
+    });
+  }
+});
+
+it("drops a removed repo connection from the agent's other configuration directories too", async () => {
+  vi.clearAllMocks();
+  const { setupMenu } = await import("../lib/setup-menu.js");
+  const streams = [process.stdin, process.stdout, process.stderr];
+  const descriptors = streams.map((s) => Object.getOwnPropertyDescriptor(s, "isTTY"));
+  streams.forEach((s) => Object.defineProperty(s, "isTTY", { value: true, configurable: true }));
+  const endpoint = "https://app.glassray.ai";
+  const pool = "/home/me/.claude-pool";
+  const shared = {
+    name: "glassray",
+    url: endpoint + "/api/public/mcp",
+    needsSignIn: true,
+    kind: "manual" as const,
+    scope: "project" as const,
+  };
+  let removed = false;
+  vi.mocked(runAgent).mockImplementation(async (agent) => ({
+    ok: agent === "claude",
+    missing: agent === "codex",
+    stdout: "1",
+    stderr: "",
+  }));
+  vi.mocked(findAgentHomes).mockResolvedValueOnce([
+    { home: "", asked: true },
+    { home: pool, asked: false },
+  ]);
+  vi.mocked(listServers).mockImplementation(async () =>
+    removed
+      ? { servers: [], names: new Set() }
+      : { servers: [structuredClone(shared)], names: new Set(["glassray"]) },
+  );
+  vi.mocked(removeServer).mockImplementation(async () => {
+    removed = true;
+  });
+  vi.mocked(setupMenu)
+    .mockResolvedValueOnce(2) // Remove a connection (after Add, Finish sign-in)
+    .mockResolvedValueOnce(0) // the default directory's entry
+    .mockResolvedValueOnce(0) // Remove
+    .mockResolvedValueOnce("esc");
+  try {
+    await cmdSetup({ endpoint, json: false } as Context, []).catch(() => {});
+    const menus = vi.mocked(setupMenu).mock.calls.map(([menu]) => menu);
+    expect(menus[1]?.choices).toHaveLength(2);
+    expect(removeServer).toHaveBeenCalledTimes(1);
+    // Both directories are reread straight after the removal (the first two reads are the inventory).
+    expect(
+      vi
+        .mocked(listServers)
+        .mock.calls.slice(2, 4)
+        .map((call) => call[2]),
+    ).toEqual(["", pool]);
+    expect(menus[3]?.choices).toEqual(["Connect Glassray"]);
   } finally {
     streams.forEach((s, i) => {
       if (descriptors[i]) Object.defineProperty(s, "isTTY", descriptors[i]!);

@@ -52,6 +52,7 @@ const toolPrefix = (name: string): string => name.replace(/[^a-zA-Z0-9_-]/g, "_"
  */
 async function readClaudeContexts(
   targets: GlassrayServer[],
+  home?: string,
 ): Promise<Map<string, ConnectionContext>> {
   const contexts = new Map<string, ConnectionContext>();
   if (!targets.length) return contexts;
@@ -69,21 +70,26 @@ async function readClaudeContexts(
       settingsArg = join(temp, "settings.json");
       await writeFile(settingsArg, JSON.stringify(settings), { mode: 0o600 });
     }
-    const child = startAgent("claude", [
-      "-p",
-      "--verbose",
-      "--input-format",
-      "stream-json",
-      "--output-format",
-      "stream-json",
-      "--no-session-persistence",
-      "--permission-mode",
-      "dontAsk",
-      "--tools",
-      "",
-      "--settings",
-      settingsArg,
-    ]);
+    const child = startAgent(
+      "claude",
+      [
+        "-p",
+        "--verbose",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--no-session-persistence",
+        "--permission-mode",
+        "dontAsk",
+        "--tools",
+        "",
+        "--settings",
+        settingsArg,
+      ],
+      false,
+      home,
+    );
     child.stderr.resume();
     return await new Promise<Map<string, ConnectionContext>>((resolve) => {
       const input = createInterface({ input: child.stdout });
@@ -192,6 +198,7 @@ export async function loadConnectionContexts(
   agent: Agent,
   servers: GlassrayServer[],
   cache?: ConnectionCache,
+  home?: string,
 ): Promise<void> {
   const keys = new Map<GlassrayServer, string>();
   for (const server of servers) {
@@ -217,8 +224,8 @@ export async function loadConnectionContexts(
   try {
     const contexts =
       agent === "claude"
-        ? await readClaudeContexts(targets)
-        : await readCodexContexts(targets, parseConnectionContext);
+        ? await readClaudeContexts(targets, home)
+        : await readCodexContexts(targets, parseConnectionContext, home);
     for (const server of targets) {
       const context = contexts.get(server.name);
       if (

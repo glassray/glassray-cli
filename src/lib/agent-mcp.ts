@@ -131,9 +131,14 @@ export const parseCodexList = (output: string, mcpUrl: string): ServerList => {
   return { servers, names };
 };
 
-export const listServers = async (agent: Agent, mcpUrl: string): Promise<ServerList> => {
+/** `home` is one of the agent's configuration directories (see `agentEnv`). */
+export const listServers = async (
+  agent: Agent,
+  mcpUrl: string,
+  home?: string,
+): Promise<ServerList> => {
   const args = agent === "claude" ? ["mcp", "list"] : ["mcp", "list", "--json"];
-  const result = await runAgent(agent, args);
+  const result = await runAgent(agent, args, home);
   if (!result.ok)
     throw new CliError(
       `${agent} ${args.join(" ")} failed; check the agent's configuration and rerun setup`,
@@ -141,7 +146,7 @@ export const listServers = async (agent: Agent, mcpUrl: string): Promise<ServerL
   if (agent === "codex") {
     const list = parseCodexList(result.stdout, mcpUrl);
     if (list.servers.length) {
-      const config = await codexConfig();
+      const config = await codexConfig(undefined, home);
       await Promise.all(
         list.servers.map(async (server) => {
           const source = config.origins[`mcp_servers.${server.name}.url`]?.name;
@@ -149,7 +154,7 @@ export const listServers = async (agent: Agent, mcpUrl: string): Promise<ServerL
           if (source?.type === "project") server.scope = "project";
           if (server.needsSignIn || Object.hasOwn(config.config.mcp_servers ?? {}, server.name))
             return;
-          const got = await runAgent("codex", ["mcp", "get", server.name, "--json"]);
+          const got = await runAgent("codex", ["mcp", "get", server.name, "--json"], home);
           if (!got.ok) return;
           try {
             const entry = JSON.parse(got.stdout);
@@ -176,7 +181,7 @@ export const listServers = async (agent: Agent, mcpUrl: string): Promise<ServerL
   const list = parseMcpList(result.stdout, mcpUrl);
   await Promise.all(
     list.servers.map(async (server) => {
-      const got = await runAgent("claude", ["mcp", "get", server.name]);
+      const got = await runAgent("claude", ["mcp", "get", server.name], home);
       if (got.ok) {
         server.scope = parseServerScope(got.stdout);
         const pin = /^\s*X-Glassray-Project-Id:\s*(proj_[a-zA-Z0-9]+)[ \t]*$/im.exec(
@@ -189,20 +194,20 @@ export const listServers = async (agent: Agent, mcpUrl: string): Promise<ServerL
   return list;
 };
 
-export const addServer = async (agent: Agent, name: string, url: string): Promise<void> => {
+export const addServer = async (
+  agent: Agent,
+  name: string,
+  url: string,
+  home?: string,
+): Promise<void> => {
   if (agent === "codex") {
-    await codexConfig({ name, url });
+    await codexConfig({ name, url }, home);
   } else {
-    const added = await runAgent("claude", [
-      "mcp",
-      "add",
-      "--transport",
-      "http",
-      "--scope",
-      "user",
-      name,
-      url,
-    ]);
+    const added = await runAgent(
+      "claude",
+      ["mcp", "add", "--transport", "http", "--scope", "user", name, url],
+      home,
+    );
     if (!added.ok)
       throw new CliError(
         `could not add ${name}: ${(added.stderr || added.stdout).trim().split("\n").at(-1) || "claude mcp add failed"}`,
@@ -214,12 +219,16 @@ export const addServer = async (agent: Agent, name: string, url: string): Promis
  * Remove a connection from an agent. Claude Code is told the scope so it removes
  * the entry the person picked (a name can exist in more than one scope).
  */
-export const removeServer = async (agent: Agent, server: GlassrayServer): Promise<void> => {
+export const removeServer = async (
+  agent: Agent,
+  server: GlassrayServer,
+  home?: string,
+): Promise<void> => {
   const args =
     agent === "claude"
       ? ["mcp", "remove", server.name, ...(server.scope ? ["-s", server.scope] : [])]
       : ["mcp", "remove", server.name];
-  const removed = await runAgent(agent, args);
+  const removed = await runAgent(agent, args, home);
   if (!removed.ok)
     throw new CliError(
       `could not remove ${server.name}: ${(removed.stderr || removed.stdout).trim().split("\n").at(-1) || `${agent} mcp remove failed`}`,
