@@ -370,7 +370,7 @@ async function setupAgent(
   baseName: string,
   pin: PinnedChoice | null,
   errors: string[],
-): Promise<AgentResult> {
+): Promise<{ result: AgentResult; canStartLogin: boolean }> {
   const { agent, list } = host;
   const label = agentLabel(agent);
   const targets: GlassrayServer[] = [];
@@ -410,7 +410,9 @@ async function setupAgent(
     result.servers = after.servers;
   } catch (err) {
     errors.push(`${label} could not verify its connections: ${message(err)}`);
-    return result;
+    // Keep the manual recovery steps, but don't launch OAuth against an alias we couldn't recheck.
+    result.signIn = targets.filter((target) => target.needsSignIn).map((target) => target.name);
+    return { result, canStartLogin: false };
   }
   for (const target of targets) {
     const server = result.servers.find((s) => s.name === target.name && s.url === target.url);
@@ -427,7 +429,7 @@ async function setupAgent(
     }
   }
   result.confirmed = errors.length === errorsBefore;
-  return result;
+  return { result, canStartLogin: true };
 }
 
 export const cmdSetup = async (ctx: Context, args: string[]): Promise<void> => {
@@ -500,12 +502,15 @@ export const cmdSetup = async (ctx: Context, args: string[]): Promise<void> => {
   const login =
     !noLogin && !ctx.json && process.stdin.isTTY === true && process.stdout.isTTY === true;
   const results: AgentResult[] = [];
-  for (const host of hosts)
-    results.push(
-      await setupAgent(host, mcpUrl, plannedBase(host.list, ctx.endpoint, pin?.name), pin, errors),
-    );
+  const loginResults: AgentResult[] = [];
+  for (const host of hosts) {
+    const baseName = plannedBase(host.list, ctx.endpoint, pin?.name);
+    const { result, canStartLogin } = await setupAgent(host, mcpUrl, baseName, pin, errors);
+    results.push(result);
+    if (canStartLogin) loginResults.push(result);
+  }
   if (login) {
-    for (const result of results) {
+    for (const result of loginResults) {
       const agent = result.agent === "codex" ? "codex" : "claude";
       for (const name of [...result.signIn]) {
         const server = result.servers.find((item) => item.name === name)!;

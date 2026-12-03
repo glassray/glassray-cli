@@ -3,7 +3,7 @@ import type { Context } from "../lib/context.js";
 import { addServer, listServers, type ServerList } from "../lib/agent-mcp.js";
 import { runAgent, signInToServer } from "../lib/agent-process.js";
 import { confirm } from "../lib/prompt.js";
-import { printData } from "../lib/ui.js";
+import { card, printData } from "../lib/ui.js";
 import { cmdSetup } from "./setup.js";
 
 vi.mock("../lib/agent-process.js", { spy: true });
@@ -157,3 +157,40 @@ it("registers both agents before opening either login and offers to resume a pen
     });
   }
 });
+
+it.each([true, false])(
+  "preserves login steps when the post-registration inventory fails (json=%s)",
+  async (json) => {
+    vi.clearAllMocks();
+    vi.mocked(runAgent).mockImplementation(async (agent) => ({
+      ok: agent === "codex",
+      missing: agent === "claude",
+      stdout: "v1",
+      stderr: "",
+    }));
+    vi.mocked(listServers)
+      .mockResolvedValueOnce({ servers: [], names: new Set() })
+      .mockRejectedValueOnce(new Error("inventory unavailable"));
+    vi.mocked(addServer).mockResolvedValue(undefined);
+    const ctx = { endpoint: "https://app.glassray.ai", json } as Context;
+    await expect(cmdSetup(ctx, ["--org", "org_A", "--name", "acme"])).rejects.toThrow(
+      "inventory unavailable",
+    );
+    expect(addServer).toHaveBeenCalledTimes(2);
+    expect(signInToServer).not.toHaveBeenCalled();
+    if (json) {
+      expect(printData).toHaveBeenCalledWith(
+        expect.objectContaining({
+          agents: [expect.objectContaining({ confirmed: false, signIn: ["glassray", "acme"] })],
+        }),
+      );
+    } else {
+      expect(card).toHaveBeenCalledWith(
+        expect.arrayContaining([
+          expect.stringContaining("codex mcp login glassray"),
+          expect.stringContaining("codex mcp login acme"),
+        ]),
+      );
+    }
+  },
+);
