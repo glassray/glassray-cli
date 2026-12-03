@@ -14,6 +14,8 @@ import { boolFlag, parseCommand, strFlag, type Context } from "../lib/context.js
 import { CliError } from "../lib/errors.js";
 import { runDeviceAuth } from "../lib/device-auth.js";
 import { getConfig, getOrgs, orgListSupport } from "../lib/http.js";
+import { loadConnectionContexts } from "../lib/connection-context.js";
+import { setupMenu } from "../lib/setup-menu.js";
 import { confirm, pick, prompt } from "../lib/prompt.js";
 import {
   banner,
@@ -183,6 +185,7 @@ const chooseOrg = async (
   ctx: Context,
   servers: GlassrayServer[],
   noLogin: boolean,
+  wizard: boolean,
 ): Promise<OrgChoice | null> => {
   if (noLogin) return promptOrgIdWithHint();
   // Asked before any sign-in, so nobody signs in for a list that cannot come.
@@ -209,6 +212,30 @@ const chooseOrg = async (
     return promptOrgIdWithHint();
   }
   if (orgs.length === 0) warn("this account is not a member of any Glassray organization yet");
+  if (wizard) {
+    if (!orgs.length) return promptOrgIdWithHint();
+    const connected = (org: OrgChoice) =>
+      servers.find((s) => (s.context?.organization?.id ?? s.organizationId) === org.id);
+    const selected = await setupMenu({
+      title: "Which organization?",
+      lines: ["Choose the organization to add."],
+      choices: orgs.map((org) => {
+        const match = connected(org);
+        const duplicate = orgs.some(
+          (other) => org.name && other.id !== org.id && other.name === org.name,
+        );
+        const name = duplicate ? `${org.name} (${org.id})` : org.name || org.id;
+        return match ? `${name}  ·  connected as ${match.name}` : name;
+      }),
+      initial: Math.max(
+        0,
+        orgs.findIndex((org) => !connected(org)),
+      ),
+      shortcuts: { i: "use an organization ID", esc: "back" },
+    });
+    if (selected === "i") return promptOrgIdWithHint();
+    return typeof selected === "number" ? orgs[selected]! : null;
+  }
   const pinnedIds = servers.flatMap((s) =>
     s.kind === "pinned" && s.organizationId ? [s.organizationId] : [],
   );
@@ -230,12 +257,14 @@ interface PinnedChoice {
   organizationId: string;
   name: string;
   fixedName: boolean;
+  reuseAuthenticated?: boolean;
 }
 interface PickerOptions {
   org?: string;
   name?: string;
   yes: boolean;
   noLogin: boolean;
+  wizard?: boolean;
 }
 
 /** Pick once, before configuring either agent. A pin in one agent can still be missing in the other. */
@@ -251,19 +280,25 @@ export const choosePinnedServer = async (
   } else {
     if (opts.yes || ctx.json || !process.stdin.isTTY || !process.stdout.isTTY) return null;
     if (
+      !opts.wizard &&
       !(await confirm(
         "Add a server for another Glassray organization? New servers are available in every repo.",
       ))
     )
       return null;
-    const picked = await chooseOrg(ctx, servers, opts.noLogin);
+    const picked = await chooseOrg(ctx, servers, opts.noLogin, !!opts.wizard);
     if (!picked) return null;
     org = picked;
   }
+  const matches = (server: GlassrayServer) =>
+    server.organizationId === org.id ||
+    (!!opts.wizard && server.context?.organization?.id === org.id);
   const existing = servers.find((server) => server.organizationId === org.id);
-  const missing = lists.filter(
-    (list) => !list.servers.some((server) => server.organizationId === org.id),
-  );
+  const missing = lists.filter((list) => !list.servers.some(matches));
+  if (opts.wizard && !missing.length) {
+    info(`${org.name || org.id} is already connected.`);
+    return null;
+  }
   const occupied = new Set(missing.flatMap((list) => [...list.names]));
   for (const list of missing) {
     if (!list.servers.some((server) => !server.organizationId))
@@ -274,10 +309,17 @@ export const choosePinnedServer = async (
   const preferred = alias ?? defaultPinnedName(org.id, org.name);
   const name = opts.name ?? freeAlias(preferred, pinnedNameWithId(preferred, org.id), taken);
   if (!opts.org && missing.length) {
+    info(`Name your ${org.name || org.id} connection`);
+    detail("You can use this connection in every repo.");
     for (;;) {
-      const answer = await prompt("Name for the new server (Enter keeps it):", name);
+      const answer = await prompt("Connection name (Enter to keep the suggestion)", name);
       if (isValidServerName(answer) && !taken(answer)) {
-        return { organizationId: org.id, name: answer, fixedName: answer !== name };
+        return {
+          organizationId: org.id,
+          name: answer,
+          fixedName: answer !== name,
+          reuseAuthenticated: opts.wizard,
+        };
       }
       warn("Choose an unused server name of up to 64 letters, digits, dashes or underscores.");
     }
@@ -299,19 +341,28 @@ export const scopeWords = (scope: GlassrayServer["scope"]): string => {
   }
 };
 
-/** One line describing a server: which organization it works in, and where it is kept. */
-export const describeServer = (server: GlassrayServer): string => {
-  const where = scopeWords(server.scope);
-  const tail = where ? `; ${where}` : "";
-  switch (server.kind) {
-    case "plugin":
-      return `${server.name}  ${dim(`from the plugin; you choose the organization at sign-in${tail}`)}`;
-    case "pinned":
-      return `${server.name}  ${dim(`pinned to ${server.organizationId}${tail}`)}`;
-    case "manual":
-      return `${server.name}  ${dim(`not pinned; its organization is the one you sign in to${tail}`)}`;
+/** Two lines leave room for both names even in a standard 80-column terminal. */
+export function connectionLines(
+  server: GlassrayServer,
+  orgName?: string,
+  details = false,
+): string[] {
+  const org = server.context?.organization;
+  const project = server.context?.project;
+  const orgId = org?.id ?? server.organizationId;
+  const displayOrg = org?.name || orgName || orgId;
+  const displayProject = project?.name ?? project?.id ?? server.projectPin;
+  const missing = server.needsSignIn ? "sign-in needed" : "unavailable";
+  const scope = scopeWords(server.scope);
+  const lines = [
+    [server.name, scope].filter(Boolean).join("  ·  "),
+    `  Org: ${displayOrg ?? missing}   Project: ${displayProject ?? missing}`,
+  ];
+  if (details && (orgId || project?.id || server.projectPin)) {
+    lines.push("  " + [orgId, project?.id ?? server.projectPin].filter(Boolean).join("   "));
   }
-};
+  return lines;
+}
 
 const cmd = (text: string): string => bold(paint(text, PALETTE.brandBright));
 
@@ -370,6 +421,7 @@ async function setupAgent(
   baseName: string,
   pin: PinnedChoice | null,
   errors: string[],
+  existingOnly = false,
 ): Promise<{ result: AgentResult; canStartLogin: boolean }> {
   const { agent, list } = host;
   const label = agentLabel(agent);
@@ -385,11 +437,18 @@ async function setupAgent(
   };
   const errorsBefore = errors.length;
   try {
-    targets.push(await ensureServer(host, mcpUrl, baseName));
+    if (existingOnly) targets.push(...list.servers.filter((s) => s.needsSignIn));
+    else targets.push(await ensureServer(host, mcpUrl, baseName));
   } catch (err) {
     errors.push(`${label}: ${message(err)}`);
   }
-  if (pin) {
+  if (
+    pin &&
+    !(
+      pin.reuseAuthenticated &&
+      list.servers.some((s) => s.context?.organization?.id === pin.organizationId)
+    )
+  ) {
     try {
       const url = pinnedServerUrl(mcpUrl, pin.organizationId);
       const hadPin = list.servers.some((s) => s.organizationId === pin.organizationId);
@@ -399,7 +458,7 @@ async function setupAgent(
         pin.name,
         pin.fixedName ? undefined : pinnedNameWithId(pin.name, pin.organizationId),
       );
-      targets.push(server);
+      if (!targets.includes(server)) targets.push(server);
       if (!hadPin) result.added = { name: server.name, url, organizationId: pin.organizationId };
     } catch (err) {
       errors.push(`${label}: ${message(err)}`);
@@ -408,6 +467,7 @@ async function setupAgent(
   try {
     const after = await listServers(agent, mcpUrl);
     result.servers = after.servers;
+    await loadConnectionContexts(agent, result.servers);
   } catch (err) {
     errors.push(`${label} could not verify its connections: ${message(err)}`);
     // Keep the manual recovery steps, but don't launch OAuth against an alias we couldn't recheck.
@@ -449,7 +509,14 @@ export const cmdSetup = async (ctx: Context, args: string[]): Promise<void> => {
     throw new CliError(`"${name}" is not a usable server name (letters, digits, - and _ only)`);
   const mcpUrl = ctx.endpoint + MCP_PATH;
   const noLogin = boolFlag(values, "no-login");
-  if (!ctx.json) banner("glassray setup", "Connect your coding agents to Glassray.");
+  const wizard =
+    !ctx.json &&
+    !org &&
+    !boolFlag(values, "yes") &&
+    process.stdin.isTTY === true &&
+    process.stdout.isTTY === true &&
+    process.stderr.isTTY === true;
+  if (!ctx.json && !wizard) banner("glassray setup", "Connect your coding agents to Glassray.");
   if (ctx.endpoint !== DEFAULT_ENDPOINT) info(`Glassray deployment: ${ctx.endpoint}`);
   const look = spinner("Checking Claude Code and Codex for existing MCP connections");
   const errors: string[] = [];
@@ -472,40 +539,99 @@ export const cmdSetup = async (ctx: Context, args: string[]): Promise<void> => {
       errors.push(`${agentLabel(agents[i]!)}: ${message(entry.reason)}`);
     else if (entry.value) hosts.push(entry.value);
   }
+  if (!ctx.json)
+    await Promise.all(hosts.map((host) => loadConnectionContexts(host.agent, host.list.servers)));
   look.stop();
-  for (const host of hosts) {
-    info(
-      `${agentLabel(host.agent)} — ${host.list.servers.length ? "current Glassray connections" : "no Glassray connections here"}`,
+  const inventory = (details = false) =>
+    hosts.flatMap((host) => [
+      agentLabel(host.agent),
+      ...(host.list.servers.length
+        ? host.list.servers.flatMap((server) => connectionLines(server, undefined, details))
+        : ["  No Glassray server yet."]),
+      "",
+    ]);
+  const hasServers = hosts.some((host) => host.list.servers.length);
+  let pin: PinnedChoice | null = null;
+  let existingOnly = false;
+  const choosePin = () =>
+    choosePinnedServer(
+      ctx,
+      hosts.map((h) => h.list),
+      {
+        org,
+        name,
+        wizard,
+        yes: boolFlag(values, "yes"),
+        noLogin,
+      },
     );
-    for (const server of host.list.servers) detail(describeServer(server));
+  const missingAgents = hosts.filter((h) => !h.list.servers.length).map((h) => agentLabel(h.agent));
+  const hasPending = hosts.some((h) => h.list.servers.some((s) => s.needsSignIn));
+  const actions = ["Keep these connections", "Add an organization"];
+  if (missingAgents.length) actions.push("Connect " + missingAgents.join(" and "));
+  if (hasPending && !noLogin) actions.push("Finish sign-in");
+  if (wizard && hosts.length) {
+    for (;;) {
+      const choice = await setupMenu({
+        title: "Set up Glassray",
+        lines: hasServers
+          ? inventory()
+          : [
+              `${hosts.map((h) => agentLabel(h.agent)).join(" and ")} detected.`,
+              "You haven’t added a Glassray server yet.",
+            ],
+        choices: hasServers ? actions : ["Connect Glassray"],
+        shortcuts: hasServers ? { d: "project details" } : undefined,
+      });
+      if (choice === "d") {
+        await setupMenu({
+          title: "Connection details",
+          lines: inventory(true),
+          choices: ["Back"],
+          shortcuts: { esc: "back" },
+        });
+        continue;
+      }
+      if (hasServers && choice === 0) {
+        if (errors.length) throw new CliError(errors.join("\n"));
+        info("Kept your Glassray connections.");
+        for (const host of hosts)
+          for (const server of host.list.servers) {
+            if (server.needsSignIn) detail(`Sign in with ${host.agent} mcp login ${server.name}`);
+            if (server.attention) detail(`${server.name}: ${server.attention}`);
+          }
+        return;
+      }
+      if (hasServers && choice === 1) {
+        pin = await choosePin();
+        if (!pin) continue;
+      }
+      existingOnly =
+        hasServers && typeof choice === "number" && actions[choice] === "Finish sign-in";
+      break;
+    }
+  } else if (!ctx.json) {
+    for (const line of inventory()) detail(line);
   }
-  if (hosts.some((h) => h.list.servers.length))
-    detail(
-      "Each connection works in one organization. Ask your agent to switch project inside it.",
-    );
   if (!hosts.length && !errors.length)
     errors.push(
       `Claude Code and Codex were not found on PATH. To connect another MCP client, use ${mcpUrl}`,
     );
-  const pin = hosts.length
-    ? await choosePinnedServer(
-        ctx,
-        hosts.map((h) => h.list),
-        {
-          org,
-          name,
-          yes: boolFlag(values, "yes"),
-          noLogin,
-        },
-      )
-    : null;
+  if (!wizard && hosts.length) pin = await choosePin();
   const login =
     !noLogin && !ctx.json && process.stdin.isTTY === true && process.stdout.isTTY === true;
   const results: AgentResult[] = [];
   const loginResults: AgentResult[] = [];
   for (const host of hosts) {
     const baseName = plannedBase(host.list, ctx.endpoint, pin?.name);
-    const { result, canStartLogin } = await setupAgent(host, mcpUrl, baseName, pin, errors);
+    const { result, canStartLogin } = await setupAgent(
+      host,
+      mcpUrl,
+      baseName,
+      pin,
+      errors,
+      existingOnly || (wizard && host.list.servers.length > 0),
+    );
     results.push(result);
     if (canStartLogin) loginResults.push(result);
   }
@@ -521,6 +647,19 @@ export const cmdSetup = async (ctx: Context, args: string[]): Promise<void> => {
             !(await confirm(`Resume sign-in for ${name} in ${agentLabel(agent)}?`)))
         )
           continue;
+        if (
+          wizard &&
+          (await setupMenu({
+            title: "Connect your Glassray account",
+            lines: [
+              `${agentLabel(agent)}  ·  ${name}`,
+              "Choose your organization and project in the browser.",
+            ],
+            choices: ["Open browser to sign in"],
+            shortcuts: { l: "sign in later" },
+          })) === "l"
+        )
+          continue;
         info(`Opening your browser to sign in to ${name} in ${agentLabel(agent)}…`);
         if (await signInToServer(agent, name)) {
           result.signedIn.push(name);
@@ -532,6 +671,14 @@ export const cmdSetup = async (ctx: Context, args: string[]): Promise<void> => {
       }
     }
   }
+  await Promise.all(
+    results.map((result) =>
+      loadConnectionContexts(
+        result.agent === "codex" ? "codex" : "claude",
+        result.servers.filter((server) => result.signedIn.includes(server.name)),
+      ),
+    ),
+  );
   if (ctx.json) {
     // Expose Claude at the top level for existing scripts. Each agent is also in agents.
     printData({
@@ -549,7 +696,7 @@ export const cmdSetup = async (ctx: Context, args: string[]): Promise<void> => {
       const binary = result.agent === "claude-code" ? "claude" : "codex";
       lines.push(`  ${bold(agentLabel(binary))}`);
       for (const server of result.servers) {
-        lines.push(`    ${describeServer(server)}`);
+        lines.push(...connectionLines(server).map((line) => `    ${line}`));
         if (server.attention) lines.push(`      ${server.attention}`);
       }
       for (const server of result.signIn)
@@ -561,7 +708,9 @@ export const cmdSetup = async (ctx: Context, args: string[]): Promise<void> => {
       ...(results.some((result) => result.confirmed)
         ? [
             "    1. Open a new session in your agent after signing in.",
-            ...askLines(2, process.stdout.columns ?? DEFAULT_COLUMNS, cmd),
+            ...(wizard
+              ? [`    Ask: “${TRACING_PROMPT}”`]
+              : askLines(2, process.stdout.columns ?? DEFAULT_COLUMNS, cmd)),
           ]
         : []),
     ]);

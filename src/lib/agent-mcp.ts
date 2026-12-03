@@ -15,6 +15,11 @@ export interface GlassrayServer {
   url: string;
   kind: "plugin" | "pinned" | "manual";
   organizationId?: string;
+  projectPin?: string;
+  context?: {
+    organization?: { id: string; name?: string };
+    project: { id: string; name?: string };
+  };
   scope?: "user" | "project" | "local";
   needsSignIn: boolean;
   attention?: string;
@@ -96,6 +101,13 @@ export const parseCodexList = (output: string, mcpUrl: string): ServerList => {
       server.attention =
         "Codex could not confirm authentication. Check the server in /mcp, then rerun setup.";
     }
+    const headers = row.transport.http_headers;
+    if (headers && typeof headers === "object") {
+      const pin = Object.entries(headers).find(
+        ([k]) => k.toLowerCase() === "x-glassray-project-id",
+      )?.[1];
+      if (typeof pin === "string" && /^proj_[a-zA-Z0-9]+$/.test(pin)) server.projectPin = pin;
+    }
     servers.push(server);
   }
   return { servers, names };
@@ -112,11 +124,34 @@ export const listServers = async (agent: Agent, mcpUrl: string): Promise<ServerL
     const list = parseCodexList(result.stdout, mcpUrl);
     if (list.servers.length) {
       const config = await codexConfig();
-      for (const server of list.servers) {
-        const source = config.origins[`mcp_servers.${server.name}.url`]?.name;
-        if (source?.type === "user" && !source.profile) server.scope = "user";
-        if (source?.type === "project") server.scope = "project";
-      }
+      await Promise.all(
+        list.servers.map(async (server) => {
+          const source = config.origins[`mcp_servers.${server.name}.url`]?.name;
+          if (source?.type === "user" && !source.profile) server.scope = "user";
+          if (source?.type === "project") server.scope = "project";
+          if (server.needsSignIn || Object.hasOwn(config.config.mcp_servers ?? {}, server.name))
+            return;
+          const got = await runAgent("codex", ["mcp", "get", server.name, "--json"]);
+          if (!got.ok) return;
+          try {
+            const entry = JSON.parse(got.stdout);
+            if (
+              entry.name === server.name &&
+              entry.enabled === true &&
+              entry.transport?.url === server.url &&
+              entry.transport.type === "streamable_http" &&
+              Object.entries(entry.transport).every(
+                ([key, value]) => ["type", "url"].includes(key) || value == null,
+              ) &&
+              (!entry.enabled_tools || entry.enabled_tools.includes("list_projects")) &&
+              !entry.disabled_tools?.includes("list_projects")
+            )
+              server.kind = "plugin";
+          } catch {
+            /* Older clients may not describe plugin transport settings. */
+          }
+        }),
+      );
     }
     return list;
   }
@@ -124,7 +159,13 @@ export const listServers = async (agent: Agent, mcpUrl: string): Promise<ServerL
   await Promise.all(
     list.servers.map(async (server) => {
       const got = await runAgent("claude", ["mcp", "get", server.name]);
-      if (got.ok) server.scope = parseServerScope(got.stdout);
+      if (got.ok) {
+        server.scope = parseServerScope(got.stdout);
+        const pin = /^\s*X-Glassray-Project-Id:\s*(proj_[a-zA-Z0-9]+)[ \t]*$/im.exec(
+          got.stdout,
+        )?.[1];
+        if (pin) server.projectPin = pin;
+      }
     }),
   );
   return list;
