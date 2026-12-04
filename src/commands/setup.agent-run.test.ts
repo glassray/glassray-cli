@@ -162,6 +162,26 @@ it("says it is waiting, and to run the same command again, when the person has n
   expect(process.exitCode).toBeUndefined();
 });
 
+it("stops waiting 70 seconds after the run began, and not before", async () => {
+  claudeOnly("2.1.336");
+  emptyClaude();
+  vi.mocked(startSignIn).mockResolvedValue({ kind: "running" });
+  vi.mocked(signInRunning).mockReturnValue(true);
+  vi.useFakeTimers({ toFake: ["setTimeout", "Date"] });
+  try {
+    let done = false;
+    const run = cmdSetup(ctx, []).then(() => (done = true));
+    await vi.advanceTimersByTimeAsync(69_000);
+    expect(done).toBe(false);
+    await vi.advanceTimersByTimeAsync(2_000);
+    await run;
+    expect(done).toBe(true);
+    expect(printed()).toContain("Glassray setup: waiting for sign-in.");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("does not say the page is open when the sign-in ended without the person signing in", async () => {
   claudeOnly("2.1.336");
   emptyClaude();
