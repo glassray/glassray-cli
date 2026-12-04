@@ -48,8 +48,9 @@ the exact command, including the configuration directory when it is not the one 
 An agent runs commands without a terminal, and `claude mcp login` refuses to start without one.
 So when setup has no terminal it starts the sign-in itself, in the background, under a
 pseudo-terminal (`script`, which macOS and Linux ship): the browser opens on the Glassray
-sign-in page and nobody has to copy a command. Setup then waits until 90 seconds after the run
-began, which keeps the whole run inside the two minutes an agent usually allows a command.
+sign-in page and nobody has to copy a command. Setup then waits until 70 seconds after the run
+began. Confirming the connection afterwards can take another 20 to 30 seconds, so this keeps the
+whole run inside the two minutes an agent usually allows a command.
 
 Where no browser can be shown to the person (over SSH, or on a Linux machine with no display,
 such as a container), setup does not start a sign-in it could only wait on: it gives the person
@@ -66,7 +67,7 @@ What it prints is written for the agent to act on. Each run ends with one of the
 | `Glassray setup: the sign-in has not finished.` | 0 | Five runs waited and nobody signed in. Stop and ask the person. |
 | `Glassray setup: not finished. Something went wrong.` | 1 | Something failed, or nothing works. Say what failed; retry at most once. |
 | `Glassray setup cannot run here. Nothing was changed.` | 1 | Cloud session. Stop, and say where to run it. |
-| `Glassray setup stopped before changing anything: Claude Code is too old.` | 1 | Run `claude update`, then the same command again. |
+| `Glassray setup stopped before changing anything: Claude Code is too old.` | 1 | Run `claude update`, then the same command again. An agent given only the bare command usually asks the person first; the block gives it the one question to ask. |
 
 The sign-in's own output is discarded, so no sign-in link or code reaches setup's output. Setup
 remembers a sign-in in progress as a process id, a start time and a count of runs in

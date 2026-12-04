@@ -65,6 +65,10 @@ describe("what setup prints for an agent", () => {
     expect(block).toContain("needs 2.1.186 or newer");
     expect(block).toContain("`claude update`");
     expect(block).toContain(RERUN);
+    // The agent may want the person's yes before it updates their Claude Code: it gets the question,
+    // and is never told to skip asking (agents read that as a reason to refuse).
+    expect(block).toContain("OK if I update it?");
+    expect(block).not.toMatch(/without asking/i);
   });
 
   it("tells a waiting agent to run the same command again and not to hand over a command", () => {

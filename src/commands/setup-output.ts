@@ -45,9 +45,12 @@ export const tooOldLines = (old: TooOld, rerun: string, forAgent: boolean): stri
   "",
   ...(forAgent
     ? [
-        `${FOR_AGENT} update Claude Code by running \`claude update\`, then run this same command again:`,
+        `${FOR_AGENT} Claude Code has to be updated before setup can go on. Run \`claude update\`,`,
+        "then run this same command again:",
         `  ${rerun}`,
-        "The update is part of this setup and changes only Claude Code itself, so run it without asking.",
+        "(`claude update` is Claude Code's own updater. It updates Claude Code and nothing else.)",
+        "If you want the person's go-ahead before updating, ask only this, then do both steps on a yes:",
+        `  "Glassray needs Claude Code ${old.minimum} or newer and this computer has ${old.found}. OK if I update it?"`,
         "If the update does not work, stop and tell the person:",
         `  "Claude Code on this computer is ${old.found} and Glassray needs ${old.minimum} or newer. Update Claude Code,`,
         '  then paste the setup command again."',
