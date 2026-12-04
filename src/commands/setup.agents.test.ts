@@ -7,6 +7,10 @@ import { confirm } from "../lib/prompt.js";
 import { card, printData } from "../lib/ui.js";
 import { cmdSetup } from "./setup.js";
 
+// These tests cover runs that leave sign-in to a terminal or to the person. With CI set, a run
+// without a terminal never starts a sign-in by itself (setup.agent-run.test.ts covers those).
+process.env.CI = "true";
+
 vi.mock("../lib/setup-menu.js", () => ({
   setupMenu: vi.fn(),
   setupLoading: vi.fn(() => ({ stop: vi.fn() })),

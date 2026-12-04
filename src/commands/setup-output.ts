@@ -1,0 +1,208 @@
+/**
+ * What `setup` prints when a coding agent runs it (no terminal). The reader is
+ * the agent: each block says what happened, what the agent does next, and what
+ * it tells the person, so the next step never has to be worked out. The same
+ * blocks, without the part for the agent, tell a person at a terminal why setup
+ * stopped.
+ *
+ * No block ever carries a key, a token, a sign-in link or a code.
+ */
+import type { GlassrayServer } from "../lib/agent-mcp.js";
+import type { TooOld } from "../lib/requirements.js";
+
+/** The line that starts every instruction to the agent. */
+const FOR_AGENT = "For the agent running this:";
+
+/** Setup refused to run in a Claude Code cloud session. */
+export const cloudSessionLines = (forAgent: boolean): string[] => [
+  "Glassray setup cannot run here. Nothing was changed.",
+  "",
+  "  This is a Claude Code cloud session (Claude Code on the web). It runs on a remote machine,",
+  "  not on the person's computer. Setup connects the Claude Code installed on their own computer",
+  "  and opens their browser to sign in, and neither can be reached from here.",
+  "",
+  ...(forAgent
+    ? [
+        `${FOR_AGENT} stop. Do not retry, and do not look for another way to install or connect`,
+        "Glassray from this session. Tell the person, in one or two sentences:",
+        '  "This session runs in the cloud, so it can\'t set up Glassray on your computer. Open Claude Code',
+        "  on your computer (the Claude desktop app's Code tab with a local session, or `claude` in a",
+        '  terminal) and paste the same thing there."',
+      ]
+    : [
+        "Open Claude Code on your own computer (the Claude desktop app's Code tab with a local session,",
+        "or `claude` in a terminal) and run setup there.",
+      ]),
+];
+
+/** Setup refused to run with a Claude Code older than it needs. */
+export const tooOldLines = (old: TooOld, rerun: string, forAgent: boolean): string[] => [
+  "Glassray setup stopped before changing anything: Claude Code is too old.",
+  "",
+  `  Claude Code here is ${old.found} (the command \`claude\`), and Glassray needs ${old.minimum} or newer.`,
+  "  An older Claude Code cannot sign in to Glassray from setup (`claude mcp login`) or run",
+  "  Glassray's evaluators (`--safe-mode`).",
+  "",
+  ...(forAgent
+    ? [
+        `${FOR_AGENT} update Claude Code by running \`claude update\`, then run this same command again:`,
+        `  ${rerun}`,
+        "The update is part of this setup and changes only Claude Code itself, so run it without asking.",
+        "If the update does not work, stop and tell the person:",
+        `  "Claude Code on this computer is ${old.found} and Glassray needs ${old.minimum} or newer. Update Claude Code,`,
+        '  then paste the setup command again."',
+      ]
+    : ["Update Claude Code (`claude update`), then run setup again."]),
+];
+
+/** One connection that setup is signing in to, as the blocks name it. */
+export interface PendingSignIn {
+  /** The agent, with its configuration directory when it has several. */
+  label: string;
+  /** The server's name in that agent. */
+  name: string;
+  /** What a person types in a terminal to sign in to it. */
+  command: string;
+}
+
+/** The browser is open on the sign-in page and the person has not finished yet. */
+export const waitingLines = (pending: PendingSignIn, rerun: string): string[] => [
+  "Glassray setup: waiting for sign-in.",
+  "",
+  `  ${pending.label} · ${pending.name} is in place and needs a sign-in.`,
+  "  The Glassray sign-in page is open in the person's browser. Signing in there is the only thing",
+  "  they need to do.",
+  "",
+  `${FOR_AGENT} tell the person "Sign in on the Glassray page that opened in your browser. I'll`,
+  'carry on as soon as you have." Then run this same command again right away. It waits for the',
+  "sign-in and then confirms the connection:",
+  `  ${rerun}`,
+  "Do not ask the person a question, and do not give them a command to run.",
+];
+
+/** The sign-in closed or timed out before the person signed in; the next run opens it again. */
+export const endedLines = (pending: PendingSignIn, rerun: string): string[] => [
+  "Glassray setup: the sign-in ended before it was finished.",
+  "",
+  `  ${pending.label} · ${pending.name} is in place and still needs a sign-in.`,
+  "  The sign-in page was closed, or it timed out, before the person signed in.",
+  "",
+  `${FOR_AGENT} tell the person "The Glassray sign-in didn't finish, so I'm opening the page`,
+  'again. Please sign in there." Then run this same command again. It opens the page and waits:',
+  `  ${rerun}`,
+  "Do not give them a command to run.",
+];
+
+/** Setup cannot open the sign-in from here, so the person has one thing to do. */
+export const needsPersonLines = (pending: PendingSignIn, rerun: string): string[] => [
+  "Glassray setup: one step needs the person.",
+  "",
+  `  ${pending.label} · ${pending.name} is in place, but the sign-in could not be opened from here.`,
+  "",
+  `${FOR_AGENT} tell the person exactly this, and nothing else:`,
+  `  "Open a terminal, run \`${pending.command}\`, and sign in on the page that opens. Tell me when`,
+  '  you have."',
+  "When they say they have, run this same command again to confirm the connection:",
+  `  ${rerun}`,
+];
+
+/** Setup has waited for the sign-in over several runs and it never finished. */
+export const gaveUpLines = (pending: PendingSignIn, rerun: string): string[] => [
+  "Glassray setup: the sign-in has not finished.",
+  "",
+  `  ${pending.label} · ${pending.name} is in place. Setup has waited several minutes for the sign-in and`,
+  "  nobody finished it, so it has stopped waiting.",
+  "",
+  `${FOR_AGENT} stop running setup. Ask the person whether a Glassray sign-in page opened in their`,
+  "browser. If it did not, tell them:",
+  `  "Open a terminal, run \`${pending.command}\`, and sign in on the page that opens. Tell me when`,
+  '  you have."',
+  "When they have signed in, run this same command once more to confirm the connection:",
+  `  ${rerun}`,
+];
+
+/** One agent configuration and the Glassray connections it has. */
+export interface ConnectedAgent {
+  label: string;
+  /** What the agent is called in a sentence: "Claude Code" or "Codex". */
+  agentName: string;
+  servers: GlassrayServer[];
+}
+
+/** Whether a connection is signed in and the agent reports nothing wrong with it. */
+export const isWorking = (server: GlassrayServer): boolean =>
+  !server.needsSignIn && !(server.attention && !server.context);
+
+/** The organization and project a connection works in, when setup could read them. */
+const whereOf = (server: GlassrayServer): { organization?: string; project?: string } => ({
+  organization: server.context?.organization?.name ?? server.context?.organization?.id,
+  project: server.context?.project.name ?? server.context?.project.id,
+});
+
+/** Join names as a person would: "A", "A and B", "A, B and C". */
+const listed = (names: string[]): string =>
+  names.length <= 1 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+
+/** Everything is connected: say to which organization and project, and what to try first. */
+export const connectedLines = (agents: ConnectedAgent[], firstAsk: string): string[] => {
+  const lines = ["Glassray setup: connected.", ""];
+  const connected: { agentName: string; organization?: string; project?: string }[] = [];
+  for (const agent of agents) {
+    for (const server of agent.servers) {
+      lines.push(`  ${agent.label} · ${server.name}`);
+      if (server.needsSignIn) {
+        lines.push("    Not signed in. This run did not sign in to it.");
+      } else if (server.attention && !server.context) {
+        lines.push(`    Not working: ${server.problem ?? "not confirmed"}. ${server.attention}`);
+      } else {
+        const where = whereOf(server);
+        lines.push(`    Organization: ${where.organization ?? "(name not available)"}`);
+        lines.push(`    Project: ${where.project ?? "(name not available)"}`);
+        connected.push({ agentName: agent.agentName, ...where });
+      }
+      lines.push("");
+    }
+  }
+  const agentNames = [...new Set(connected.map((c) => c.agentName))];
+  const places = [
+    ...new Set(
+      connected
+        .filter((c) => c.organization && c.project)
+        .map((c) => `the organization ${c.organization} and the project ${c.project}`),
+    ),
+  ];
+  const where =
+    places.length === 1 && connected.every((c) => c.organization && c.project)
+      ? `, in ${places[0]}`
+      : ": the connections are listed above";
+  lines.push(
+    `${FOR_AGENT} setup is finished. Run nothing else. Tell the person:`,
+    `  1. Glassray is connected to ${listed(agentNames)}${where}.`,
+    `  2. To use it, open a new ${listed(agentNames)} session. This one started before the connection`,
+    "     existed, so it cannot see Glassray.",
+    `  3. A good first thing to ask there: "${firstAsk}"`,
+  );
+  return lines;
+};
+
+/** Setup ran but something failed, or nothing it found works: say what, and do not call it connected. */
+export const problemLines = (agents: ConnectedAgent[], errors: string[]): string[] => {
+  const lines = ["Glassray setup: not finished. Something went wrong.", ""];
+  for (const agent of agents) {
+    for (const server of agent.servers) {
+      const state = server.needsSignIn
+        ? "not signed in"
+        : isWorking(server)
+          ? "connected"
+          : `not working: ${server.problem ?? "not confirmed"}`;
+      lines.push(`  ${agent.label} · ${server.name}: ${state}`);
+    }
+  }
+  if (errors.length) lines.push("", "  What failed:", ...errors.map((error) => `    ${error}`));
+  lines.push(
+    "",
+    `${FOR_AGENT} setup did not finish. Tell the person what failed, in their words, using the lines`,
+    "above. Run the same command again at most once; if it fails the same way, stop and say so.",
+  );
+  return lines;
+};

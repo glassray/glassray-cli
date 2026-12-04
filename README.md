@@ -8,24 +8,74 @@ The installer for [Glassray](https://glassray.ai): one command puts Glassray int
 agent.
 
 ```sh
-npx @glassray/cli setup
+npx @glassray/cli@latest setup
 ```
 
-Requires Node 20.6+ and either `claude` or `codex` on your PATH. With both installed,
-setup connects both. The Glassray MCP server supplies skills for tracing, investigation,
+Run it in a terminal, or paste it into Claude Code or Codex on your own computer and let the
+agent run it. Requires Node 20.6+ and either `claude` (Claude Code 2.1.186 or newer) or `codex`
+on your PATH. With both installed, setup connects both. The Glassray MCP server supplies skills for tracing, investigation,
 evaluators and testing fixes through its `get_skill` tool.
 
 ## What `setup` does
 
+0. Checks, before it changes anything and without the network, that it can work here: see
+   [What setup checks first](#what-setup-checks-first).
 1. Lists the Glassray connections visible to each agent.
 2. Offers to add a named connection for a second organization. You pick once for both agents.
 3. Registers the server URL in each agent's user configuration, reusing matching connections.
 4. Opens each agent's browser sign-in when authentication is needed. Choose your organization
    and project there, then open a new agent session.
 
-In a script, with `--json`, or with `--no-login`, setup leaves sign-in to you. Use
+With `--json`, with `--no-login`, or when `CI` is set (to anything but `false` or `0`), setup
+leaves sign-in to you. Use
 `claude mcp login <name>` or `codex mcp login <name>` for that agent's connection; setup prints
 the exact command, including the configuration directory when it is not the one your shell uses.
+
+### What setup checks first
+
+- **It is on your own computer.** In a Claude Code cloud session (Claude Code on the web, where
+  `CLAUDE_CODE_REMOTE` is `true`) setup stops at once and changes nothing: the Claude Code there
+  is the sandbox's, and no browser it opens reaches you. Run it in Claude Code on your computer.
+- **Claude Code is 2.1.186 or newer.** That is the first version with `claude mcp login`, which
+  signs in to Glassray, and it is new enough for `--safe-mode` (first in 2.1.169), which
+  Glassray's evaluator runner starts Claude Code with. An older one is refused before anything
+  is added, with the version found and the minimum: update Claude Code (`claude update`). A
+  version setup cannot read is never refused.
+- **Node is 20.6 or newer.**
+
+### When a coding agent runs setup
+
+An agent runs commands without a terminal, and `claude mcp login` refuses to start without one.
+So when setup has no terminal it starts the sign-in itself, in the background, under a
+pseudo-terminal (`script`, which macOS and Linux ship): the browser opens on the Glassray
+sign-in page and nobody has to copy a command. Setup then waits until 90 seconds after the run
+began, which keeps the whole run inside the two minutes an agent usually allows a command.
+
+Where no browser can be shown to the person (over SSH, or on a Linux machine with no display,
+such as a container), setup does not start a sign-in it could only wait on: it gives the person
+the one command to run instead.
+
+What it prints is written for the agent to act on. Each run ends with one of these:
+
+| First line | Exit code | What the agent is told |
+| --- | --- | --- |
+| `Glassray setup: connected.` | 0 | Done. Tell the person the organization and project, to open a new session, and what to ask first. |
+| `Glassray setup: waiting for sign-in.` | 0 | Run the same command again now. The sign-in already open is waited on; no second page opens. |
+| `Glassray setup: the sign-in ended before it was finished.` | 0 | The page was closed or timed out. Run the same command again; it opens the page again. |
+| `Glassray setup: one step needs the person.` | 0 | The sign-in could not be opened from here (Windows, no `script`, SSH, no display). Give the person the one command. |
+| `Glassray setup: the sign-in has not finished.` | 0 | Five runs waited and nobody signed in. Stop and ask the person. |
+| `Glassray setup: not finished. Something went wrong.` | 1 | Something failed, or nothing works. Say what failed; retry at most once. |
+| `Glassray setup cannot run here. Nothing was changed.` | 1 | Cloud session. Stop, and say where to run it. |
+| `Glassray setup stopped before changing anything: Claude Code is too old.` | 1 | Run `claude update`, then the same command again. |
+
+The sign-in's own output is discarded, so no sign-in link or code reaches setup's output. Setup
+remembers a sign-in in progress as a process id, a start time and a count of runs in
+`~/.config/glassray/sign-ins/`, and removes the file once the connection is signed in. A second
+run that starts while the first is still opening the sign-in waits on that one. The count starts
+again after 15 minutes with no sign-in open.
+
+An old Claude Code stops setup even when Codex is installed too: update it, or take it off your
+`PATH`, and run setup again.
 
 ### Two organizations
 
@@ -79,6 +129,7 @@ glassray setup                 Connect Claude Code and Codex to Glassray over MC
         --name <name>          The name of that server (default: glassray-<end of the id>)
         --yes                  Do not ask questions
         --no-login             Do not open the browser to sign in; print the steps instead
+                               (also the case with --json, or when CI is set)
         --claude-home <dir>    Also set up this Claude Code configuration directory (repeatable)
         --codex-home <dir>     Also set up this Codex configuration directory (repeatable)
 
@@ -120,7 +171,8 @@ Other environment variables: `GLASSRAY_AUTH_API` overrides the authentication-se
 check. `--no-telemetry` and `--port` are accepted and ignored, so old scripts still parse.
 
 **Output discipline.** stdout is data (JSON and cards); stderr is status. Exit codes: `0` ok,
-`1` handled failure, `2` the Glassray API was unreachable. Non-TTY sessions never prompt.
+`1` handled failure, `2` the Glassray API was unreachable. Non-TTY sessions never prompt: a run
+without a terminal prints what an agent should do next ([above](#when-a-coding-agent-runs-setup)).
 
 ## Where credentials live
 
