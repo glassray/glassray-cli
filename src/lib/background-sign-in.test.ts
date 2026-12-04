@@ -67,7 +67,8 @@ describe("startSignIn", () => {
     vi.mocked(spawn).mockReturnValue(child(RUNNING));
     expect((await startSignIn(key)).kind).toBe("started");
     const [, args, options] = vi.mocked(spawn).mock.calls[0]!;
-    expect(args).toEqual(expect.arrayContaining(["mcp", "login", "glassray"]));
+    // Arguments on macOS, one string on Linux: the same command either way.
+    expect((args as string[]).join(" ")).toContain("claude mcp login glassray");
     expect(options).toMatchObject({ detached: true, stdio: "ignore" });
     expect(signInRunning(key)).toBe(true);
   });
