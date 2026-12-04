@@ -43,9 +43,15 @@ export const olderThan = (line: string, minimum: string): TooOld | null => {
   return { found: found.join("."), minimum };
 };
 
-/** Whether the Claude Code that printed this `--version` line is older than setup needs. */
-export const claudeCodeTooOld = (versionLine: string): TooOld | null =>
-  olderThan(versionLine, CLAUDE_CODE_MIN_VERSION);
+/**
+ * Whether the Claude Code that printed this for `--version` is older than
+ * setup needs. Only a line that starts with a version counts (`2.1.87 (Claude
+ * Code)`): a number inside a warning some wrapper printed first is not one.
+ */
+export const claudeCodeTooOld = (versionOutput: string): TooOld | null => {
+  const line = versionOutput.split("\n").find((text) => /^\s*\d+\.\d+\.\d+\b/.test(text));
+  return line ? olderThan(line, CLAUDE_CODE_MIN_VERSION) : null;
+};
 
 /** Whether this Node is older than the CLI needs. */
 export const nodeTooOld = (version: string = process.versions.node): TooOld | null =>
@@ -59,3 +65,22 @@ export const nodeTooOld = (version: string = process.versions.node): TooOld | nu
  */
 export const isCloudSession = (env: NodeJS.ProcessEnv = process.env): boolean =>
   env.CLAUDE_CODE_REMOTE === "true";
+
+/**
+ * Whether a browser opened from here would appear in front of the person: not
+ * over SSH, and not on a Linux machine with no display (a container, a dev
+ * box). Setup then leaves the sign-in to the person instead of waiting on a
+ * page nobody can see.
+ */
+export const canOpenBrowser = (
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): boolean => {
+  if (env.SSH_CONNECTION || env.SSH_TTY) return false;
+  if (platform === "linux" && !env.DISPLAY && !env.WAYLAND_DISPLAY) return false;
+  return true;
+};
+
+/** Whether this is a CI job: `CI` set to anything but an explicit no. */
+export const inCi = (env: NodeJS.ProcessEnv = process.env): boolean =>
+  env.CI !== undefined && !/^(|0|false|no)$/i.test(env.CI);

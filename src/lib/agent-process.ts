@@ -110,6 +110,10 @@ export const runAgent = async (
     // something holding its output open, must not hang setup: give up on it here.
     const giveUp = setTimeout(() => {
       child.kill("SIGKILL");
+      // Something it started may still hold its output open: let go of it, or Node stays alive.
+      child.stdout.destroy();
+      child.stderr.destroy();
+      child.unref();
       resolve({ ok: false, stdout, stderr: stderr || "timed out", missing: false });
     }, HARD_TIMEOUT_MS);
     child.on("error", (err: NodeJS.ErrnoException) => {

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   cloudSessionLines,
   connectedLines,
+  endedLines,
   gaveUpLines,
   needsPersonLines,
   tooOldLines,
@@ -22,6 +23,7 @@ const everyBlock = (): string[] =>
     waitingLines(pending, RERUN),
     needsPersonLines(pending, RERUN),
     gaveUpLines(pending, RERUN),
+    endedLines(pending, RERUN),
     connectedLines(
       [
         {
@@ -72,6 +74,13 @@ describe("what setup prints for an agent", () => {
     expect(block).not.toContain("claude mcp login");
   });
 
+  it("says the page will be opened again, not that it is open, when a sign-in ended", () => {
+    const block = endedLines(pending, RERUN).join("\n");
+    expect(block).toContain(RERUN);
+    expect(block).not.toContain("is open in the person's browser");
+    expect(block).not.toContain("claude mcp login");
+  });
+
   it("gives the person exactly one thing to do when the sign-in cannot be opened", () => {
     const block = needsPersonLines(pending, RERUN).join("\n");
     expect(block).toContain("`claude mcp login glassray`");
@@ -115,6 +124,6 @@ describe("what setup prints for an agent", () => {
       "Ask.",
     ).join("\n");
     expect(block).toContain("Glassray is connected to Claude Code and Codex: the connections are listed above.");
-    expect(block).toContain("Not signed in. It was left as it was");
+    expect(block).toContain("Not signed in. This run did not sign in to it.");
   });
 });

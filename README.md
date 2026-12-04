@@ -26,7 +26,8 @@ evaluators and testing fixes through its `get_skill` tool.
 4. Opens each agent's browser sign-in when authentication is needed. Choose your organization
    and project there, then open a new agent session.
 
-With `--json`, with `--no-login`, or when `CI` is set, setup leaves sign-in to you. Use
+With `--json`, with `--no-login`, or when `CI` is set (to anything but `false` or `0`), setup
+leaves sign-in to you. Use
 `claude mcp login <name>` or `codex mcp login <name>` for that agent's connection; setup prints
 the exact command, including the configuration directory when it is not the one your shell uses.
 
@@ -47,8 +48,12 @@ the exact command, including the configuration directory when it is not the one 
 An agent runs commands without a terminal, and `claude mcp login` refuses to start without one.
 So when setup has no terminal it starts the sign-in itself, in the background, under a
 pseudo-terminal (`script`, which macOS and Linux ship): the browser opens on the Glassray
-sign-in page and nobody has to copy a command. Setup then waits up to 75 seconds, which keeps it
-inside the two minutes an agent usually allows a command.
+sign-in page and nobody has to copy a command. Setup then waits until 90 seconds after the run
+began, which keeps the whole run inside the two minutes an agent usually allows a command.
+
+Where no browser can be shown to the person (over SSH, or on a Linux machine with no display,
+such as a container), setup does not start a sign-in it could only wait on: it gives the person
+the one command to run instead.
 
 What it prints is written for the agent to act on. Each run ends with one of these:
 
@@ -56,14 +61,21 @@ What it prints is written for the agent to act on. Each run ends with one of the
 | --- | --- | --- |
 | `Glassray setup: connected.` | 0 | Done. Tell the person the organization and project, to open a new session, and what to ask first. |
 | `Glassray setup: waiting for sign-in.` | 0 | Run the same command again now. The sign-in already open is waited on; no second page opens. |
-| `Glassray setup: one step needs the person.` | 0 | The sign-in could not be opened from here (Windows, or no `script`). Give the person the one command. |
+| `Glassray setup: the sign-in ended before it was finished.` | 0 | The page was closed or timed out. Run the same command again; it opens the page again. |
+| `Glassray setup: one step needs the person.` | 0 | The sign-in could not be opened from here (Windows, no `script`, SSH, no display). Give the person the one command. |
 | `Glassray setup: the sign-in has not finished.` | 0 | Five runs waited and nobody signed in. Stop and ask the person. |
+| `Glassray setup: not finished. Something went wrong.` | 1 | Something failed, or nothing works. Say what failed; retry at most once. |
 | `Glassray setup cannot run here. Nothing was changed.` | 1 | Cloud session. Stop, and say where to run it. |
 | `Glassray setup stopped before changing anything: Claude Code is too old.` | 1 | Run `claude update`, then the same command again. |
 
 The sign-in's own output is discarded, so no sign-in link or code reaches setup's output. Setup
-remembers a sign-in in progress as a process id and two counters in
-`~/.config/glassray/sign-ins/`, and removes the file when the sign-in finishes.
+remembers a sign-in in progress as a process id, a start time and a count of runs in
+`~/.config/glassray/sign-ins/`, and removes the file once the connection is signed in. A second
+run that starts while the first is still opening the sign-in waits on that one. The count starts
+again after 15 minutes with no sign-in open.
+
+An old Claude Code stops setup even when Codex is installed too: update it, or take it off your
+`PATH`, and run setup again.
 
 ### Two organizations
 

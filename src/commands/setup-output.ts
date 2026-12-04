@@ -47,6 +47,7 @@ export const tooOldLines = (old: TooOld, rerun: string, forAgent: boolean): stri
     ? [
         `${FOR_AGENT} update Claude Code by running \`claude update\`, then run this same command again:`,
         `  ${rerun}`,
+        "The update is part of this setup and changes only Claude Code itself, so run it without asking.",
         "If the update does not work, stop and tell the person:",
         `  "Claude Code on this computer is ${old.found} and Glassray needs ${old.minimum} or newer. Update Claude Code,`,
         '  then paste the setup command again."',
@@ -77,6 +78,19 @@ export const waitingLines = (pending: PendingSignIn, rerun: string): string[] =>
   "sign-in and then confirms the connection:",
   `  ${rerun}`,
   "Do not ask the person a question, and do not give them a command to run.",
+];
+
+/** The sign-in closed or timed out before the person signed in; the next run opens it again. */
+export const endedLines = (pending: PendingSignIn, rerun: string): string[] => [
+  "Glassray setup: the sign-in ended before it was finished.",
+  "",
+  `  ${pending.label} · ${pending.name} is in place and still needs a sign-in.`,
+  "  The sign-in page was closed, or it timed out, before the person signed in.",
+  "",
+  `${FOR_AGENT} tell the person "The Glassray sign-in didn't finish, so I'm opening the page`,
+  'again. Please sign in there." Then run this same command again. It opens the page and waits:',
+  `  ${rerun}`,
+  "Do not give them a command to run.",
 ];
 
 /** Setup cannot open the sign-in from here, so the person has one thing to do. */
@@ -115,6 +129,10 @@ export interface ConnectedAgent {
   servers: GlassrayServer[];
 }
 
+/** Whether a connection is signed in and the agent reports nothing wrong with it. */
+export const isWorking = (server: GlassrayServer): boolean =>
+  !server.needsSignIn && !(server.attention && !server.context);
+
 /** The organization and project a connection works in, when setup could read them. */
 const whereOf = (server: GlassrayServer): { organization?: string; project?: string } => ({
   organization: server.context?.organization?.name ?? server.context?.organization?.id,
@@ -133,7 +151,7 @@ export const connectedLines = (agents: ConnectedAgent[], firstAsk: string): stri
     for (const server of agent.servers) {
       lines.push(`  ${agent.label} · ${server.name}`);
       if (server.needsSignIn) {
-        lines.push("    Not signed in. It was left as it was: this run did not add it.");
+        lines.push("    Not signed in. This run did not sign in to it.");
       } else if (server.attention && !server.context) {
         lines.push(`    Not working: ${server.problem ?? "not confirmed"}. ${server.attention}`);
       } else {
@@ -145,7 +163,7 @@ export const connectedLines = (agents: ConnectedAgent[], firstAsk: string): stri
       lines.push("");
     }
   }
-  const agentNames = [...new Set(agents.map((agent) => agent.agentName))];
+  const agentNames = [...new Set(connected.map((c) => c.agentName))];
   const places = [
     ...new Set(
       connected
@@ -163,6 +181,28 @@ export const connectedLines = (agents: ConnectedAgent[], firstAsk: string): stri
     `  2. To use it, open a new ${listed(agentNames)} session. This one started before the connection`,
     "     existed, so it cannot see Glassray.",
     `  3. A good first thing to ask there: "${firstAsk}"`,
+  );
+  return lines;
+};
+
+/** Setup ran but something failed, or nothing it found works: say what, and do not call it connected. */
+export const problemLines = (agents: ConnectedAgent[], errors: string[]): string[] => {
+  const lines = ["Glassray setup: not finished. Something went wrong.", ""];
+  for (const agent of agents) {
+    for (const server of agent.servers) {
+      const state = server.needsSignIn
+        ? "not signed in"
+        : isWorking(server)
+          ? "connected"
+          : `not working: ${server.problem ?? "not confirmed"}`;
+      lines.push(`  ${agent.label} · ${server.name}: ${state}`);
+    }
+  }
+  if (errors.length) lines.push("", "  What failed:", ...errors.map((error) => `    ${error}`));
+  lines.push(
+    "",
+    `${FOR_AGENT} setup did not finish. Tell the person what failed, in their words, using the lines`,
+    "above. Run the same command again at most once; if it fails the same way, stop and say so.",
   );
   return lines;
 };

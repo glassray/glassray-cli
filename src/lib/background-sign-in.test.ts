@@ -2,17 +2,18 @@ import { EventEmitter } from "node:events";
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   clearSignIn,
   MAX_RUNS,
+  signInNameIsPlain,
   signInRunning,
   startSignIn,
   underTerminal,
 } from "./background-sign-in.js";
 
-vi.mock("node:child_process", () => ({ spawn: vi.fn() }));
+vi.mock("node:child_process", () => ({ spawn: vi.fn(), execFileSync: vi.fn() }));
 
 /** A process id that is running (this test) and one that is not. */
 const RUNNING = process.pid;
@@ -33,6 +34,8 @@ const previous = process.env.XDG_CONFIG_HOME;
 
 beforeEach(() => {
   vi.clearAllMocks();
+  // What `ps` says the running process is: a sign-in, unless a test says otherwise.
+  vi.mocked(execFileSync).mockReturnValue("script -q /dev/null claude mcp login glassray\n" as never);
   config = mkdtempSync(join(tmpdir(), "glassray-sign-in-"));
   process.env.XDG_CONFIG_HOME = config;
 });
@@ -89,6 +92,34 @@ describe("startSignIn", () => {
     await startSignIn(key);
     for (let run = 2; run <= MAX_RUNS; run++) expect((await startSignIn(key)).kind).toBe("running");
     expect((await startSignIn(key)).kind).toBe("too-many");
+  });
+
+  it("does not take a reused process id for the sign-in", async () => {
+    vi.mocked(spawn).mockImplementation(() => child(RUNNING));
+    await startSignIn(key);
+    // The sign-in ended and the system gave its process id to something else.
+    vi.mocked(execFileSync).mockReturnValue("/usr/bin/some-other-program\n" as never);
+    expect(signInRunning(key)).toBe(false);
+    expect((await startSignIn(key)).kind).toBe("started");
+    expect(spawn).toHaveBeenCalledTimes(2);
+  });
+
+  it("lets a second run that arrives while the first is starting wait instead of opening another", async () => {
+    // The first run has claimed the connection (its file exists) but has not started the sign-in yet.
+    vi.mocked(spawn).mockImplementation(() => {
+      void startSignIn(key).then((second) => expect(second.kind).toBe("running"));
+      return child(RUNNING);
+    });
+    expect((await startSignIn(key)).kind).toBe("started");
+    expect(spawn).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not hand a name that could be read as an option to the sign-in command", async () => {
+    expect(signInNameIsPlain("plugin:glassray:glassray")).toBe(true);
+    expect(signInNameIsPlain("glassray-acme_2")).toBe(true);
+    for (const name of ["--help", "-x", "a;rm", "a b", "$(x)", ""]) expect(signInNameIsPlain(name)).toBe(false);
+    expect((await startSignIn({ ...key, name: "--no-browser" })).kind).toBe("unsupported");
+    expect(spawn).not.toHaveBeenCalled();
   });
 
   it("says so when there is no way to start one", async () => {

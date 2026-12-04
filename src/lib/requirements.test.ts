@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  canOpenBrowser,
   CLAUDE_CODE_MIN_VERSION,
   claudeCodeTooOld,
+  inCi,
   isCloudSession,
   nodeTooOld,
   olderThan,
@@ -27,6 +29,14 @@ describe("claudeCodeTooOld", () => {
       expect(claudeCodeTooOld(line)).toBeNull();
   });
 
+  it("reads the version from the line that starts with one, not from a warning before it", () => {
+    expect(claudeCodeTooOld("warning: config schema 1.0.0 is deprecated\n2.1.200 (Claude Code)\n")).toBeNull();
+    expect(claudeCodeTooOld("warning: see 9.9.9 notes\n2.1.87 (Claude Code)\n")).toMatchObject({
+      found: "2.1.87",
+    });
+    expect(claudeCodeTooOld("note about 1.0.0 only\n")).toBeNull();
+  });
+
   it("compares numbers, not text", () => {
     expect(olderThan("2.1.9", "2.1.10")).not.toBeNull();
     expect(olderThan("2.10.0", "2.9.5")).toBeNull();
@@ -48,5 +58,25 @@ describe("isCloudSession", () => {
     expect(isCloudSession({})).toBe(false);
     expect(isCloudSession({ CLAUDE_CODE_REMOTE: "false" })).toBe(false);
     expect(isCloudSession({ CLAUDECODE: "1" })).toBe(false);
+  });
+});
+
+describe("canOpenBrowser", () => {
+  it("is false over SSH and on a Linux machine with no display", () => {
+    expect(canOpenBrowser({}, "darwin")).toBe(true);
+    expect(canOpenBrowser({ SSH_CONNECTION: "10.0.0.1 22 10.0.0.2 22" }, "darwin")).toBe(false);
+    expect(canOpenBrowser({}, "linux")).toBe(false);
+    expect(canOpenBrowser({ DISPLAY: ":0" }, "linux")).toBe(true);
+    expect(canOpenBrowser({ WAYLAND_DISPLAY: "wayland-0" }, "linux")).toBe(true);
+    expect(canOpenBrowser({}, "win32")).toBe(true);
+  });
+});
+
+describe("inCi", () => {
+  it("takes CI=false for not CI", () => {
+    expect(inCi({})).toBe(false);
+    expect(inCi({ CI: "true" })).toBe(true);
+    expect(inCi({ CI: "1" })).toBe(true);
+    for (const value of ["false", "0", "", "no"]) expect(inCi({ CI: value })).toBe(false);
   });
 });

@@ -5,6 +5,7 @@ import { addServer, listServers, type ServerList } from "../lib/agent-mcp.js";
 import { runAgent } from "../lib/agent-process.js";
 import { clearSignIn, signInRunning, startSignIn } from "../lib/background-sign-in.js";
 import { loadConnectionContexts } from "../lib/connection-context.js";
+import { canOpenBrowser } from "../lib/requirements.js";
 import { card } from "../lib/ui.js";
 import { cmdSetup } from "./setup.js";
 
@@ -23,6 +24,11 @@ vi.mock("../lib/connection-context.js", () => ({ loadConnectionContexts: vi.fn()
 vi.mock("../lib/agent-mcp.js", { spy: true });
 vi.mock("../lib/ui.js", { spy: true });
 vi.mock("../lib/prompt.js", { spy: true });
+// A browser can be opened, whatever machine runs the tests; one test turns it off.
+vi.mock("../lib/requirements.js", async (original) => ({
+  ...(await original<typeof import("../lib/requirements.js")>()),
+  canOpenBrowser: vi.fn(() => true),
+}));
 vi.mock("../lib/background-sign-in.js", async (original) => ({
   ...(await original<typeof import("../lib/background-sign-in.js")>()),
   startSignIn: vi.fn(),
@@ -59,7 +65,10 @@ const emptyClaude = (): ServerList => {
 const printed = (): string => (vi.mocked(card).mock.calls.at(-1)?.[0] ?? []).join("\n");
 
 beforeEach(() => {
+  vi.restoreAllMocks();
   vi.clearAllMocks();
+  vi.mocked(canOpenBrowser).mockReturnValue(true);
+  vi.mocked(loadConnectionContexts).mockResolvedValue(undefined);
   vi.mocked(card).mockImplementation(() => {});
   delete process.env.CI;
   delete process.env.CLAUDE_CODE_REMOTE;
@@ -142,13 +151,97 @@ it("says it is waiting, and to run the same command again, when the person has n
   claudeOnly("2.1.336");
   emptyClaude();
   vi.mocked(startSignIn).mockResolvedValue({ kind: "running" });
-  // The sign-in ends without the person having signed in.
-  vi.mocked(signInRunning).mockReturnValue(false);
+  // The sign-in stays open, and the run's time is used up.
+  vi.mocked(signInRunning).mockReturnValue(true);
+  let now = 0;
+  vi.spyOn(Date, "now").mockImplementation(() => (now += 100_000));
   await cmdSetup({ endpoint: "http://localhost:3000", json: false } as Context, []);
   expect(printed()).toContain("Glassray setup: waiting for sign-in.");
   expect(printed()).toContain("npx @glassray/cli@latest setup --endpoint http://localhost:3000");
   expect(printed()).not.toContain("mcp login");
   expect(process.exitCode).toBeUndefined();
+});
+
+it("does not say the page is open when the sign-in ended without the person signing in", async () => {
+  claudeOnly("2.1.336");
+  emptyClaude();
+  vi.mocked(startSignIn).mockResolvedValue({ kind: "running" });
+  vi.mocked(signInRunning).mockReturnValue(false);
+  await cmdSetup(ctx, []);
+  expect(printed()).toContain("Glassray setup: the sign-in ended before it was finished.");
+  expect(printed()).not.toContain("is open in the person's browser");
+});
+
+it("leaves the sign-in to the person where no browser can be shown to them", async () => {
+  claudeOnly("2.1.336");
+  emptyClaude();
+  vi.mocked(canOpenBrowser).mockReturnValue(false);
+  await cmdSetup(ctx, []);
+  expect(startSignIn).not.toHaveBeenCalled();
+  expect(printed()).toContain("Glassray setup: one step needs the person.");
+});
+
+it("keeps what it knew about the other connections when one signs in", async () => {
+  claudeOnly("2.1.336");
+  const base = endpoint + "/api/public/mcp";
+  const list: ServerList = {
+    names: new Set(["glassray", "acme"]),
+    servers: [
+      { name: "glassray", url: base, kind: "manual", needsSignIn: false },
+      {
+        name: "acme",
+        url: base + "?org=org_A",
+        kind: "pinned",
+        organizationId: "org_A",
+        needsSignIn: true,
+      },
+    ],
+  };
+  vi.mocked(listServers).mockImplementation(async () => structuredClone(list));
+  vi.mocked(startSignIn).mockImplementation(async () => {
+    list.servers[1]!.needsSignIn = false;
+    return { kind: "started", at: Date.now() };
+  });
+  vi.mocked(signInRunning).mockReturnValue(false);
+  vi.mocked(loadConnectionContexts).mockImplementation(async (_agent, servers) => {
+    for (const server of servers)
+      if (!server.needsSignIn && !server.context)
+        server.context = {
+          organization: { id: "org_A", name: server.name === "acme" ? "Acme" : "Home" },
+          project: { id: "proj_1", name: "Production" },
+        };
+  });
+  await cmdSetup(ctx, ["--org", "org_A"]);
+  expect(printed()).toContain("Glassray setup: connected.");
+  expect(printed()).toContain("Organization: Home");
+  expect(printed()).toContain("Organization: Acme");
+  expect(printed()).not.toContain("name not available");
+});
+
+it("does not say connected when another agent failed", async () => {
+  vi.mocked(runAgent).mockResolvedValue({
+    ok: true,
+    stdout: "2.1.336 (Claude Code)\n",
+    stderr: "",
+    missing: false,
+  });
+  const lists: Record<string, ServerList> = {
+    claude: {
+      names: new Set(["glassray"]),
+      servers: [
+        { name: "glassray", url: endpoint + "/api/public/mcp", kind: "manual", needsSignIn: false },
+      ],
+    },
+  };
+  vi.mocked(listServers).mockImplementation(async (agent) => {
+    if (agent === "codex") throw new Error("codex mcp list failed");
+    return structuredClone(lists[agent]!);
+  });
+  await cmdSetup(ctx, []);
+  expect(printed()).toContain("Glassray setup: not finished.");
+  expect(printed()).toContain("codex mcp list failed");
+  expect(printed()).not.toContain("Glassray setup: connected.");
+  expect(process.exitCode).toBe(1);
 });
 
 it("gives the person one thing to do when the sign-in cannot be opened from here", async () => {
