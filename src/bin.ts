@@ -16,6 +16,7 @@ import { cmdMcp } from "./commands/mcp.js";
 import { cmdSetup } from "./commands/setup.js";
 import { cmdToken } from "./commands/token.js";
 import { cmdWhoami } from "./commands/whoami.js";
+import { nodeTooOld } from "./lib/requirements.js";
 import { retiredMessage } from "./lib/retired.js";
 import type { Context } from "./lib/context.js";
 
@@ -84,6 +85,13 @@ const findCommandIndex = (argv: string[]): number => {
 /** Run the CLI. Resolves normally on success; throws `CliError` on a handled failure. */
 const main = async (): Promise<void> => {
   const argv = process.argv.slice(2);
+
+  // Said before anything runs: an older Node fails later, in ways that do not name the cause.
+  const oldNode = nodeTooOld();
+  if (oldNode)
+    throw new CliError(
+      `Node here is ${oldNode.found}, and the Glassray CLI needs 20.6 or newer. Update Node (https://nodejs.org), then run this again.`,
+    );
 
   // Lenient first pass: find the command + read the global flags (tolerate the rest).
   const probe = parseArgs({

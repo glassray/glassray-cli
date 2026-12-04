@@ -1,0 +1,120 @@
+import { describe, expect, it } from "vitest";
+import {
+  cloudSessionLines,
+  connectedLines,
+  gaveUpLines,
+  needsPersonLines,
+  tooOldLines,
+  waitingLines,
+} from "./setup-output.js";
+
+const RERUN = "npx @glassray/cli@latest setup";
+const pending = { label: "Claude Code", name: "glassray", command: "claude mcp login glassray" };
+const old = { found: "2.1.87", minimum: "2.1.186" };
+
+/** Every block setup can print for an agent, as text. */
+const everyBlock = (): string[] =>
+  [
+    cloudSessionLines(true),
+    cloudSessionLines(false),
+    tooOldLines(old, RERUN, true),
+    tooOldLines(old, RERUN, false),
+    waitingLines(pending, RERUN),
+    needsPersonLines(pending, RERUN),
+    gaveUpLines(pending, RERUN),
+    connectedLines(
+      [
+        {
+          label: "Claude Code",
+          agentName: "Claude Code",
+          servers: [
+            {
+              name: "glassray",
+              url: "https://app.glassray.ai/api/public/mcp",
+              kind: "manual",
+              needsSignIn: false,
+              context: {
+                organization: { id: "org_1", name: "Acme Robotics" },
+                project: { id: "proj_1", name: "Production" },
+              },
+            },
+          ],
+        },
+      ],
+      "Look at my recent Glassray traces and tell me what goes wrong.",
+    ),
+  ].map((lines) => lines.join("\n"));
+
+describe("what setup prints for an agent", () => {
+  it("never carries a link, so no sign-in address or code can be echoed", () => {
+    for (const block of everyBlock()) expect(block).not.toMatch(/https?:\/\//);
+  });
+
+  it("tells the agent in a cloud session to stop and where the person should go", () => {
+    const block = cloudSessionLines(true).join("\n");
+    expect(block).toContain("Nothing was changed");
+    expect(block).toContain("stop. Do not retry");
+    expect(block).toContain("Open Claude Code");
+  });
+
+  it("names the version found, the version needed and how to update", () => {
+    const block = tooOldLines(old, RERUN, true).join("\n");
+    expect(block).toContain("Claude Code here is 2.1.87");
+    expect(block).toContain("needs 2.1.186 or newer");
+    expect(block).toContain("`claude update`");
+    expect(block).toContain(RERUN);
+  });
+
+  it("tells a waiting agent to run the same command again and not to hand over a command", () => {
+    const block = waitingLines(pending, RERUN).join("\n");
+    expect(block).toContain(RERUN);
+    expect(block).toContain("do not give them a command to run");
+    expect(block).not.toContain("claude mcp login");
+  });
+
+  it("gives the person exactly one thing to do when the sign-in cannot be opened", () => {
+    const block = needsPersonLines(pending, RERUN).join("\n");
+    expect(block).toContain("`claude mcp login glassray`");
+    expect(block).toContain("exactly this, and nothing else");
+  });
+
+  it("says which organization and project, the new session, and what to try", () => {
+    const block = everyBlock().at(-1)!;
+    expect(block).toContain("Glassray setup: connected.");
+    expect(block).toContain(
+      "Glassray is connected to Claude Code, in the organization Acme Robotics and the project Production.",
+    );
+    expect(block).toContain("open a new Claude Code session");
+    expect(block).toContain("Look at my recent Glassray traces");
+  });
+
+  it("points at the list when there is more than one place, and shows a connection left alone", () => {
+    const server = (name: string, organization: string, needsSignIn = false) => ({
+      name,
+      url: "https://app.glassray.ai/api/public/mcp",
+      kind: "manual" as const,
+      needsSignIn,
+      ...(needsSignIn
+        ? {}
+        : {
+            context: {
+              organization: { id: "org_1", name: organization },
+              project: { id: "proj_1", name: "Production" },
+            },
+          }),
+    });
+    const block = connectedLines(
+      [
+        { label: "Claude Code", agentName: "Claude Code", servers: [server("glassray", "Acme")] },
+        {
+          label: "Codex",
+          agentName: "Codex",
+          servers: [server("glassray", "Beta"), server("old-pin", "", true)],
+        },
+      ],
+      "Ask.",
+    ).join("\n");
+    expect(block).toContain("Glassray is connected to Claude Code and Codex: the connections are listed above.");
+    expect(block).toContain("Not signed in. It was left as it was");
+  });
+});

@@ -39,7 +39,11 @@ Node 20. There is nothing to inline (no external deps), so the config carries no
 - `src/commands/` — one file per command. Each parses its own args (global flags merged in via
   `parseCommand`), is idempotent, and speaks `--json`. `setup.ts` is the **installer**: it reads
   the servers in each installed agent, offers one organization picker, and registers the base
-  and selected organization URLs. Each agent handles its own OAuth sign-in.
+  and selected organization URLs. Each agent handles its own OAuth sign-in. Before any of that
+  it checks where it runs and the Claude Code version (`lib/requirements.ts`). Run without a
+  terminal, as a coding agent runs it, it starts the sign-in in the background
+  (`lib/background-sign-in.ts`) and prints one of the blocks in `setup-output.ts`, which are
+  written for an agent to act on.
   `login` / `logout` / `whoami` / `token` / `mcp` are the key route for CI.
 - `src/lib/` — `agent-process.ts` runs the agent CLIs, `agent-homes.ts` finds each agent's
   configuration directories (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`) so setup runs once per
@@ -63,6 +67,19 @@ mkdir "$scratch/claude" "$scratch/codex"
 
 Setup also connects the other configuration directories it finds under your home directory. To
 keep a trial away from all of them, give it a scratch home as well: `HOME="$scratch"`.
+
+Without `--no-login` and without a terminal (`</dev/null`, or a pipe), setup starts the sign-in
+in the background and opens your browser, as it does for a coding agent. On macOS Claude Code
+keeps MCP sign-ins in the keychain, and a scratch home has none, so a sign-in there cannot be
+saved until you give it one:
+
+```sh
+HOME="$scratch" sh -c 'security create-keychain -p "" login.keychain-db &&
+  security default-keychain -s login.keychain-db && security unlock-keychain -p "" login.keychain-db'
+```
+
+To see the three stops without changing anything: `CLAUDE_CODE_REMOTE=true` for the cloud
+session, and a `claude` first on `PATH` that prints an old version for `--version`.
 
 ## The REST contract (`src/lib/types.ts`)
 

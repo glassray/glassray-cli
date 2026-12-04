@@ -17,9 +17,25 @@ import {
   homeLabel,
   type AgentHome,
 } from "../lib/agent-homes.js";
+import {
+  clearSignIn,
+  shellWord,
+  signInRunning,
+  startSignIn,
+} from "../lib/background-sign-in.js";
 import { DEFAULT_ENDPOINT } from "../lib/config.js";
 import { boolFlag, parseCommand, strFlag, type Context } from "../lib/context.js";
-import { CliError } from "../lib/errors.js";
+import { CliError, EXIT } from "../lib/errors.js";
+import { claudeCodeTooOld, isCloudSession } from "../lib/requirements.js";
+import {
+  cloudSessionLines,
+  connectedLines,
+  gaveUpLines,
+  needsPersonLines,
+  tooOldLines,
+  waitingLines,
+  type PendingSignIn,
+} from "./setup-output.js";
 import { runDeviceAuth } from "../lib/device-auth.js";
 import { getConfig, getOrgs, orgListSupport } from "../lib/http.js";
 import { loadConnectionContexts, type ConnectionCache } from "../lib/connection-context.js";
@@ -511,6 +527,66 @@ async function setupAgent(
   return { result, canStartLogin: true };
 }
 
+/** How long one run of setup waits for the person to sign in. Kept well under two minutes, the usual limit on a command an agent runs. */
+const SIGN_IN_WAIT_MS = 75_000;
+/** A sign-in that ends this soon without signing in never opened: there was nothing for a person to do yet. */
+const QUICK_END_MS = 8_000;
+/** How often setup looks at a sign-in it is waiting for. */
+const SIGN_IN_POLL_MS = 1_000;
+
+/** What waiting for one background sign-in came to. */
+type BackgroundSignIn =
+  | { kind: "signed-in"; list: ServerList }
+  /** The browser is open (or will be reopened by the next run) and the person has not finished. */
+  | { kind: "waiting" }
+  /** The sign-in cannot be opened from here. */
+  | { kind: "needs-person" }
+  /** It was opened several times and never finished. */
+  | { kind: "gave-up" };
+
+/**
+ * Sign in to one connection without a terminal: start the agent's sign-in in
+ * the background (or find the one an earlier run started), then wait until it
+ * ends or `deadline` passes. The agent's own server list says whether the
+ * person signed in.
+ */
+async function signInInBackground(
+  host: FoundAgent,
+  name: string,
+  mcpUrl: string,
+  deadline: number,
+): Promise<BackgroundSignIn> {
+  const key = { agent: host.agent, home: host.home, name };
+  const start = await startSignIn(key);
+  if (start.kind === "unsupported") return { kind: "needs-person" };
+  if (start.kind === "too-many") return { kind: "gave-up" };
+  for (;;) {
+    if (!signInRunning(key)) {
+      const list = await listServers(host.agent, mcpUrl, host.home).catch(() => null);
+      const server = list?.servers.find((item) => item.name === name);
+      if (list && server && !server.needsSignIn) {
+        clearSignIn(key);
+        return { kind: "signed-in", list };
+      }
+      if (start.kind === "started" && Date.now() - start.at < QUICK_END_MS) {
+        clearSignIn(key);
+        return { kind: "needs-person" };
+      }
+      return { kind: "waiting" };
+    }
+    if (Date.now() >= deadline) return { kind: "waiting" };
+    await new Promise((resolve) => setTimeout(resolve, SIGN_IN_POLL_MS));
+  }
+}
+
+/** The command that runs this same setup again, for the output that tells an agent to. */
+export const rerunCommand = (args: string[], endpoint: string): string =>
+  [
+    "npx @glassray/cli@latest setup",
+    ...args.map(shellWord),
+    ...(endpoint !== DEFAULT_ENDPOINT ? ["--endpoint", shellWord(endpoint)] : []),
+  ].join(" ");
+
 /** The main-menu action that removes a connection. */
 const REMOVE_ACTION = "Remove a connection";
 /** The main-menu action that leaves setup with the connections as they are. */
@@ -635,18 +711,44 @@ export const cmdSetup = async (ctx: Context, args: string[]): Promise<void> => {
     process.stdin.isTTY === true &&
     process.stdout.isTTY === true &&
     process.stderr.isTTY === true;
+  /** No terminal and no `--json`: a coding agent is the likely reader, so the output is written for one. */
+  const forAgent = !ctx.json && !(process.stdin.isTTY === true && process.stdout.isTTY === true);
+  /** Whether this run signs in by itself, in the background. A CI job or `--no-login` never opens a browser. */
+  const background = forAgent && !noLogin && !process.env.CI;
+  const rerun = rerunCommand(args, ctx.endpoint);
+  /** End setup with a failure that explains itself: the block on stdout, or one line under `--json`. */
+  const stop = (lines: string[], oneLine: string): void => {
+    if (ctx.json) throw new CliError(oneLine);
+    card(lines);
+    process.exitCode = EXIT.FAILURE;
+  };
+  // Checked before anything is changed, and without the network.
+  if (isCloudSession())
+    return stop(
+      cloudSessionLines(forAgent),
+      "this is a Claude Code cloud session, not your computer: run setup in Claude Code on your own computer",
+    );
+  const agents = ["claude", "codex"] as const;
+  const versions = await Promise.all(agents.map((agent) => runAgent(agent, ["--version"])));
+  /** The first line an agent's `--version` printed. */
+  const versionLine = (i: number): string => versions[i]!.stdout.trim().split("\n")[0] ?? "";
+  const old = versions[0]!.ok ? claudeCodeTooOld(versionLine(0)) : null;
+  if (old)
+    return stop(
+      tooOldLines(old, rerun, forAgent),
+      `Claude Code here is ${old.found}, and Glassray needs ${old.minimum} or newer. Update Claude Code (\`claude update\`), then run setup again.`,
+    );
   if (!ctx.json && !wizard) banner("glassray setup", "Connect your coding agents to Glassray.");
   if (ctx.endpoint !== DEFAULT_ENDPOINT) info(`Glassray deployment: ${ctx.endpoint}`);
   const lookText = "Checking Claude Code and Codex for existing MCP connections";
   const look = wizard ? setupLoading("Set up Glassray", lookText) : spinner(lookText);
   const errors: string[] = [];
   const hosts: FoundAgent[] = [];
-  const agents = ["claude", "codex"] as const;
   /** Configuration directories that were found but could not be read, and were left alone. */
   const skipped: string[] = [];
   const found = await Promise.allSettled(
-    agents.map(async (agent) => {
-      const version = await runAgent(agent, ["--version"]);
+    agents.map(async (agent, at) => {
+      const version = versions[at]!;
       if (version.missing) return [];
       if (!version.ok) throw new CliError(`${agent} --version failed`);
       const homes: AgentHome[] = await findAgentHomes(agent, {
@@ -670,7 +772,7 @@ export const cmdSetup = async (ctx: Context, args: string[]): Promise<void> => {
             agent,
             home,
             label,
-            version: version.stdout.trim().split("\n")[0] ?? "",
+            version: versionLine(at),
             list: list.value,
             contextCache: new Map(),
           },
@@ -845,6 +947,37 @@ export const cmdSetup = async (ctx: Context, args: string[]): Promise<void> => {
       }
     }
   }
+  /** The sign-in this run is still waiting for, when it did not finish in time. */
+  let pending: { outcome: "waiting" | "needs-person" | "gave-up"; signIn: PendingSignIn } | null =
+    null;
+  if (background) {
+    const deadline = Date.now() + SIGN_IN_WAIT_MS;
+    // One at a time, so the person never has two sign-in pages open at once.
+    search: for (const result of loginResults) {
+      const host = hostOf.get(result)!;
+      for (const name of [...result.signIn]) {
+        const server = result.servers.find((item) => item.name === name);
+        // A pinned server waiting from an earlier run is not this run's to sign in.
+        if (server?.kind === "pinned" && server.organizationId !== pin?.organizationId) continue;
+        const outcome = await signInInBackground(host, name, mcpUrl, deadline);
+        if (outcome.kind === "signed-in") {
+          result.servers = outcome.list.servers;
+          result.signedIn.push(name);
+          result.signIn = result.signIn.filter((waiting) => waiting !== name);
+          continue;
+        }
+        pending = {
+          outcome: outcome.kind,
+          signIn: {
+            label: host.label,
+            name,
+            command: agentCommand(host.agent, host.home, `mcp login ${name}`),
+          },
+        };
+        break search;
+      }
+    }
+  }
   await Promise.all(
     results.map((result) =>
       loadConnectionContexts(
@@ -868,6 +1001,20 @@ export const cmdSetup = async (ctx: Context, args: string[]): Promise<void> => {
       prompt: TRACING_PROMPT,
       prompts: FIRST_ASKS,
     });
+  } else if (background && pending) {
+    const lines = { waiting: waitingLines, "needs-person": needsPersonLines, "gave-up": gaveUpLines };
+    card(lines[pending.outcome](pending.signIn, rerun));
+  } else if (background && results.some((result) => result.confirmed)) {
+    card(
+      connectedLines(
+        results.map((result) => ({
+          label: hostOf.get(result)!.label,
+          agentName: agentLabel(hostOf.get(result)!.agent),
+          servers: result.servers,
+        })),
+        FIRST_ASKS[1]!.prompt,
+      ),
+    );
   } else if (results.length) {
     const lines: string[] = [];
     for (const result of results) {

@@ -59,6 +59,9 @@ export function startAgent(agent: Agent, args: string[], interactive = false, ho
   });
 }
 
+/** How long `runAgent` waits for an agent command before it stops waiting, a little after the spawn timeout. */
+const HARD_TIMEOUT_MS = 125_000;
+
 /** cmd.exe localizes its missing-command error. Probe PATH before asking it to run a shim. */
 export function windowsAgentOnPath(agent: Agent, path: string, pathExt: string): boolean {
   return path
@@ -103,17 +106,25 @@ export const runAgent = async (
     stderr += chunk;
   });
   return new Promise((resolve) => {
-    child.on("error", (err: NodeJS.ErrnoException) =>
-      resolve({ ok: false, stdout, stderr: err.message, missing: err.code === "ENOENT" }),
-    );
-    child.on("close", (code) =>
+    // The spawn timeout only asks the agent to stop. One that does not, or that leaves
+    // something holding its output open, must not hang setup: give up on it here.
+    const giveUp = setTimeout(() => {
+      child.kill("SIGKILL");
+      resolve({ ok: false, stdout, stderr: stderr || "timed out", missing: false });
+    }, HARD_TIMEOUT_MS);
+    child.on("error", (err: NodeJS.ErrnoException) => {
+      clearTimeout(giveUp);
+      resolve({ ok: false, stdout, stderr: err.message, missing: err.code === "ENOENT" });
+    });
+    child.on("close", (code) => {
+      clearTimeout(giveUp);
       resolve({
         ok: code === 0,
         stdout,
         stderr,
         missing: false,
-      }),
-    );
+      });
+    });
   });
 };
 
