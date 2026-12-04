@@ -533,9 +533,12 @@ async function setupAgent(
 /**
  * How long after it started a run of setup stops waiting for the person to sign
  * in. Counted from the start of the run, not of the wait, so the whole run
- * stays under two minutes, the usual limit on a command an agent runs.
+ * stays under two minutes, the usual limit on a command an agent runs. What
+ * comes after a sign-in (asking the agent for its servers, reading the
+ * organization and project) can take another 20 to 30 seconds: a real run that
+ * waited 90 seconds took 120 in all, so the wait stops at 70.
  */
-const SETUP_BUDGET_MS = 90_000;
+const SETUP_BUDGET_MS = 70_000;
 /** A sign-in that ends this soon without signing in never opened: there was nothing for a person to do yet. */
 const QUICK_END_MS = 8_000;
 /** How often setup looks at a sign-in it is waiting for. */
