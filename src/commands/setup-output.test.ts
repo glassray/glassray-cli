@@ -254,6 +254,9 @@ describe("the command that adds an organization", () => {
     expect(addOrgCommand("org_b", "npx @glassray/cli@latest setup -- extra")).toBe(
       "npx @glassray/cli@latest setup --org org_b -- extra",
     );
+    expect(addOrgCommand("org_b", "npx @glassray/cli@latest setup --")).toBe(
+      "npx @glassray/cli@latest setup --org org_b --",
+    );
   });
 
   it("keeps a custom endpoint and gives up on one it cannot repeat", () => {
