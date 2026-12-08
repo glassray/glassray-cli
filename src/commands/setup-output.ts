@@ -168,23 +168,37 @@ const reachedOrgs = (agent: ConnectedAgent): ReachedOrg[] =>
     return server.organizationId ? [{ id: server.organizationId, name: server.organizationId }] : [];
   });
 
-/** One shell word of a rerun command: a quoted value or a bare word. */
-const WORD = String.raw`(?:'[^']*'|\S+)`;
+/** One shell word of a rerun command, as `shellWord` writes it: bare characters and quoted runs, with no space outside quotes. */
+const SHELL_WORD = /(?:'[^']*'|[^\s'])+/g;
+
+/** Flags of the rerun that belong to the connection it made, and are dropped when adding another organization. */
+const OWN_FLAGS = ["--org", "--name"];
 
 /**
  * The setup command that adds organization `orgId` to the usual settings, built from this run's
  * rerun command: without its own `--org` or `--name` (a name already taken by the connection this
- * run made), and with `--org` before any `--`, after which it would not be read as a flag. Null
- * when the rerun cannot be repeated as text (an endpoint with credentials in it).
+ * run made), and with `--org` before any `--`, after which it would not be read as a flag. It reads
+ * the command word by word, so text inside a quoted value is never taken for a flag. Null when the
+ * rerun cannot be repeated as text (an endpoint with credentials in it).
  */
 export const addOrgCommand = (orgId: string, rerun?: string): string | null => {
   if (!rerun) return `npx @glassray/cli@latest setup --org ${orgId}`;
   if (!rerun.startsWith("npx ")) return null;
-  const separator = rerun.indexOf(" -- ");
-  const flags = separator === -1 ? rerun : rerun.slice(0, separator);
-  const rest = separator === -1 ? "" : rerun.slice(separator);
-  const kept = flags.replace(new RegExp(String.raw`\s--(?:org|name)(?:=${WORD}|\s+${WORD})`, "g"), "");
-  return `${kept} --org ${orgId}${rest}`;
+  const words: string[] = rerun.match(SHELL_WORD) ?? [];
+  const separator = words.indexOf("--");
+  const flags = separator === -1 ? words : words.slice(0, separator);
+  const rest = separator === -1 ? [] : words.slice(separator);
+  const kept: string[] = [];
+  for (let i = 0; i < flags.length; i++) {
+    const word = flags[i]!;
+    if (OWN_FLAGS.includes(word)) {
+      i++; // its value
+      continue;
+    }
+    if (OWN_FLAGS.some((flag) => word.startsWith(`${flag}=`))) continue;
+    kept.push(word);
+  }
+  return [...kept, "--org", orgId, ...rest].join(" ");
 };
 
 /** One organization the configuration this run's agent uses cannot reach, and the ones that can. */

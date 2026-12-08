@@ -244,6 +244,12 @@ describe("the command that adds an organization", () => {
     );
   });
 
+  it("never takes text inside a quoted value for a flag", () => {
+    expect(
+      addOrgCommand("org_b", "npx @glassray/cli@latest setup --claude-home '/home/me/Claude --name work' --name team"),
+    ).toBe("npx @glassray/cli@latest setup --claude-home '/home/me/Claude --name work' --org org_b");
+  });
+
   it("puts --org before a --, where it is still read as a flag", () => {
     expect(addOrgCommand("org_b", "npx @glassray/cli@latest setup -- extra")).toBe(
       "npx @glassray/cli@latest setup --org org_b -- extra",
