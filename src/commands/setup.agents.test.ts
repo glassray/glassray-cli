@@ -84,20 +84,20 @@ it("fills the missing Codex pin and preserves both configurations on rerun", asy
           expect.objectContaining({
             agent: "codex",
             confirmed: true,
-            signIn: ["glassray-app-glassray-ai", "acme"],
+            // Codex had no plain connection, so the pinned one is all it gets: one sign-in.
+            signIn: ["acme"],
           }),
         ],
       }),
     );
   }
   expect(vi.mocked(addServer).mock.calls).toEqual([
-    ["codex", "glassray-app-glassray-ai", base, ""],
     ["codex", "acme", base + "?org=" + organizationId, ""],
   ]);
   expect(signInToServer).not.toHaveBeenCalled();
 });
 
-it("still registers the requested pin when both base aliases are occupied", async () => {
+it("adds only the requested pin where there is no plain connection, even with both base aliases taken", async () => {
   vi.clearAllMocks();
   const endpoint = "https://app.glassray.ai";
   const org = "org_Acme";
@@ -113,24 +113,18 @@ it("still registers the requested pin when both base aliases are occupied", asyn
   }));
   vi.mocked(listServers).mockImplementation(async () => structuredClone(list));
   vi.mocked(addServer).mockImplementation(async (_agent, name, url) => {
-    if (name !== "acme") throw new Error("base registration failed");
+    list.names.add(name);
     list.servers.push({ name, url, organizationId: org, kind: "pinned", needsSignIn: true });
   });
   vi.mocked(printData).mockImplementation(() => {});
-  await expect(
-    cmdSetup({ endpoint, json: true } as Context, ["--org", org, "--name", "acme"]),
-  ).rejects.toThrow("base registration failed");
-  expect(vi.mocked(addServer).mock.calls[0]?.[1]).toBe("glassray-app-glassray-ai-2");
-  expect(addServer).toHaveBeenCalledWith(
-    "codex",
-    "acme",
-    endpoint + "/api/public/mcp?org=" + org,
-    "",
-  );
+  await cmdSetup({ endpoint, json: true } as Context, ["--org", org, "--name", "acme"]);
+  // No plain connection is added, so the taken base names never come into it: one connection, one sign-in.
+  expect(vi.mocked(addServer).mock.calls).toEqual([
+    ["codex", "acme", endpoint + "/api/public/mcp?org=" + org, ""],
+  ]);
   expect(printData).toHaveBeenCalledWith(
     expect.objectContaining({
-      agent: null,
-      agents: [expect.objectContaining({ agent: "codex", confirmed: false, signIn: ["acme"] })],
+      agents: [expect.objectContaining({ agent: "codex", confirmed: true, signIn: ["acme"] })],
     }),
   );
 });
@@ -203,20 +197,18 @@ it.each([true, false])(
     await expect(cmdSetup(ctx, ["--org", "org_A", "--name", "acme"])).rejects.toThrow(
       "inventory unavailable",
     );
-    expect(addServer).toHaveBeenCalledTimes(2);
+    // No plain connection was there, so only the pinned one is added.
+    expect(addServer).toHaveBeenCalledTimes(1);
     expect(signInToServer).not.toHaveBeenCalled();
     if (json) {
       expect(printData).toHaveBeenCalledWith(
         expect.objectContaining({
-          agents: [expect.objectContaining({ confirmed: false, signIn: ["glassray", "acme"] })],
+          agents: [expect.objectContaining({ confirmed: false, signIn: ["acme"] })],
         }),
       );
     } else {
       expect(card).toHaveBeenCalledWith(
-        expect.arrayContaining([
-          expect.stringContaining("codex mcp login glassray"),
-          expect.stringContaining("codex mcp login acme"),
-        ]),
+        expect.arrayContaining([expect.stringContaining("codex mcp login acme")]),
       );
     }
   },

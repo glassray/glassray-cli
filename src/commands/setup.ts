@@ -1,5 +1,11 @@
 /** Register Glassray's HTTP MCP server with each installed coding agent. */
-import { agentLabel, runAgent, signInToServer, type Agent } from "../lib/agent-process.js";
+import {
+  agentLabel,
+  HOME_VARIABLE,
+  runAgent,
+  signInToServer,
+  type Agent,
+} from "../lib/agent-process.js";
 import {
   addServer,
   isOrgId,
@@ -474,9 +480,12 @@ async function setupAgent(
     confirmed: false,
   };
   const errorsBefore = errors.length;
+  // With an organization to pin and no plain connection yet, the pinned one is all the agent
+  // needs: adding a plain one too would mean two connections and two sign-ins.
+  const pinOnly = !!pin && !list.servers.some((s) => !s.organizationId);
   try {
     if (existingOnly) targets.push(...list.servers.filter((s) => s.needsSignIn));
-    else targets.push(await ensureServer(host, mcpUrl, baseName));
+    else if (!pinOnly) targets.push(await ensureServer(host, mcpUrl, baseName));
   } catch (err) {
     errors.push(`${label}: ${message(err)}`);
   }
@@ -1062,14 +1071,20 @@ export const cmdSetup = async (ctx: Context, args: string[]): Promise<void> => {
     };
     card(lines[pending.outcome](pending.signIn, rerun));
   } else if (background && results.length) {
-    const agentsNow = results.map((result) => ({
-      label: hostOf.get(result)!.label,
-      agentName: agentLabel(hostOf.get(result)!.agent),
-      servers: result.servers,
-    }));
+    const agentsNow = results.map((result) => {
+      const host = hostOf.get(result)!;
+      return {
+        label: host.label,
+        agentName: agentLabel(host.agent),
+        servers: result.servers,
+        // The configuration this run's agent uses: its own variable, or the agent's default.
+        current: host.home === (process.env[HOME_VARIABLE[host.agent]] || DEFAULT_HOME),
+        start: agentCommand(host.agent, host.home, "").trim(),
+      };
+    });
     // "Connected" is said only when nothing failed and something works.
     if (!errors.length && agentsNow.some((agent) => agent.servers.some(isWorking))) {
-      card(connectedLines(agentsNow, FIRST_ASKS[1]!.prompt));
+      card(connectedLines(agentsNow, FIRST_ASKS[1]!.prompt, rerun));
     } else {
       card(problemLines(agentsNow, errors));
       process.exitCode = EXIT.FAILURE;

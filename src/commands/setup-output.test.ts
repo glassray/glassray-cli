@@ -3,6 +3,7 @@ import {
   cloudSessionLines,
   connectedLines,
   endedLines,
+  unreachableHere,
   gaveUpLines,
   needsPersonLines,
   tooOldLines,
@@ -129,5 +130,85 @@ describe("what setup prints for an agent", () => {
     ).join("\n");
     expect(block).toContain("Glassray is connected to Claude Code and Codex: the connections are listed above.");
     expect(block).toContain("Not signed in. This run did not sign in to it.");
+  });
+});
+
+/** A working connection signed into one organization's default project. */
+const signedInto = (name: string, org: { id: string; name: string }) => ({
+  name,
+  url: "https://app.glassray.ai/api/public/mcp",
+  kind: "manual" as const,
+  needsSignIn: false,
+  context: { organization: org, project: { id: "proj_1", name: "Default" } },
+});
+
+/** The case setup met on a machine with two Claude Code configurations: the new organization landed only in the one this session does not use. */
+const splitAcrossConfigs = [
+  {
+    label: "Claude Code (default)",
+    agentName: "Claude Code",
+    current: true,
+    start: "claude",
+    servers: [signedInto("glassray", { id: "org_aai", name: "AdvisoryAI" })],
+  },
+  {
+    label: "Claude Code (~/.claude-pool)",
+    agentName: "Claude Code",
+    start: "CLAUDE_CONFIG_DIR=~/.claude-pool claude",
+    servers: [
+      signedInto("glassray-advisoryai", { id: "org_aai", name: "AdvisoryAI" }),
+      signedInto("glassray", { id: "org_test", name: "Test" }),
+    ],
+  },
+];
+
+describe("an organization connected only in another configuration", () => {
+  it("is found for the configuration this session uses", () => {
+    expect(unreachableHere(splitAcrossConfigs)).toEqual([
+      expect.objectContaining({ org: { id: "org_test", name: "Test" } }),
+    ]);
+  });
+
+  it("is said plainly, with the two ways to reach it, instead of sending the agent to a new session", () => {
+    const text = connectedLines(
+      splitAcrossConfigs,
+      "Look at my recent Glassray traces",
+      "npx @glassray/cli@latest setup",
+    ).join("\n");
+    expect(text).toContain(
+      "Test (org_test) is connected only in Claude Code (~/.claude-pool), not in Claude Code (default).",
+    );
+    expect(text).toContain("`CLAUDE_CONFIG_DIR=~/.claude-pool claude`");
+    expect(text).toContain("`npx @glassray/cli@latest setup --org org_test`");
+    expect(text).not.toContain("This one started before the connection");
+  });
+
+  it("replaces an organization the rerun already named", () => {
+    const text = connectedLines(
+      splitAcrossConfigs,
+      "Ask",
+      "npx @glassray/cli@latest setup --org org_other",
+    ).join("\n");
+    expect(text).toContain("`npx @glassray/cli@latest setup --org org_test`");
+    expect(text).not.toContain("org_other");
+  });
+
+  it("changes nothing when the configuration this session uses reaches every organization", () => {
+    const together = [
+      {
+        ...splitAcrossConfigs[0]!,
+        servers: [
+          signedInto("glassray-test", { id: "org_test", name: "Test" }),
+        ],
+      },
+      splitAcrossConfigs[1]!,
+    ];
+    // AdvisoryAI is reached only in the pool here, so it is the one reported.
+    expect(unreachableHere(together).map((m) => m.org.id)).toEqual(["org_aai"]);
+    const one = [{ ...splitAcrossConfigs[0]! }];
+    expect(unreachableHere(one)).toEqual([]);
+    expect(connectedLines(one, "Ask").join("\n")).toContain(
+      "open a new Claude Code session",
+    );
   });
 });

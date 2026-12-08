@@ -130,6 +130,10 @@ export interface ConnectedAgent {
   /** What the agent is called in a sentence: "Claude Code" or "Codex". */
   agentName: string;
   servers: GlassrayServer[];
+  /** True for the configuration this run's agent uses (its CLAUDE_CONFIG_DIR / CODEX_HOME, or the default). */
+  current?: boolean;
+  /** What a person types to start the agent with this configuration, e.g. `CLAUDE_CONFIG_DIR=~/.claude-pool claude`. */
+  start?: string;
 }
 
 /** Whether a connection is signed in and the agent reports nothing wrong with it. */
@@ -146,8 +150,85 @@ const whereOf = (server: GlassrayServer): { organization?: string; project?: str
 const listed = (names: string[]): string =>
   names.length <= 1 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
 
-/** Everything is connected: say to which organization and project, and what to try first. */
-export const connectedLines = (agents: ConnectedAgent[], firstAsk: string): string[] => {
+/** An organization a working connection reaches, by id and the name to show. */
+interface ReachedOrg {
+  id: string;
+  name: string;
+}
+
+/** The organizations an agent configuration's working connections reach. */
+const reachedOrgs = (agent: ConnectedAgent): ReachedOrg[] =>
+  agent.servers.flatMap((server) => {
+    const org = server.context?.organization;
+    return isWorking(server) && org ? [{ id: org.id, name: org.name || org.id }] : [];
+  });
+
+/** One organization the configuration this run's agent uses cannot reach, and the ones that can. */
+export interface UnreachableOrg {
+  agent: ConnectedAgent;
+  org: ReachedOrg;
+  elsewhere: ConnectedAgent[];
+}
+
+/**
+ * Organizations another configuration of the same agent reaches but the one this run's agent
+ * uses does not: a new session started the usual way would not see them.
+ */
+export const unreachableHere = (agents: ConnectedAgent[]): UnreachableOrg[] => {
+  const found: UnreachableOrg[] = [];
+  for (const here of agents.filter((agent) => agent.current)) {
+    const reached = new Set(reachedOrgs(here).map((org) => org.id));
+    const others = agents.filter((a) => a !== here && a.agentName === here.agentName);
+    const orgs = new Map<string, ReachedOrg>();
+    for (const other of others) for (const org of reachedOrgs(other)) orgs.set(org.id, org);
+    for (const org of orgs.values()) {
+      if (reached.has(org.id)) continue;
+      const elsewhere = others.filter((o) => reachedOrgs(o).some((r) => r.id === org.id));
+      found.push({ agent: here, org, elsewhere });
+    }
+  }
+  return found;
+};
+
+/** What the agent tells the person when an organization is connected only in another configuration. */
+const unreachableLines = (missing: UnreachableOrg[], firstAsk: string, rerun?: string): string[] => {
+  // A rerun that already named an organization: the one to add replaces it.
+  const setup = rerun?.startsWith("npx ")
+    ? rerun.replace(/\s--org\s+\S+/g, "")
+    : "npx @glassray/cli@latest setup";
+  const lines = [
+    `${FOR_AGENT} setup is finished, but the ${missing[0]!.agent.agentName} settings this session uses`,
+    "cannot reach every organization above, so a new session started the usual way would not either:",
+  ];
+  for (const { agent, org, elsewhere } of missing) {
+    const where = listed(elsewhere.map((e) => e.label));
+    lines.push(`  ${org.name} (${org.id}) is connected only in ${where}, not in ${agent.label}.`);
+  }
+  lines.push("Run nothing else. Tell the person, for each organization above, the two ways to use it:");
+  for (const { agent, org, elsewhere } of missing) {
+    const start = elsewhere.find((e) => e.start)?.start;
+    if (start) {
+      lines.push(`  - Start ${agent.agentName} with \`${start}\`, which uses the settings that reach ${org.name}.`);
+    }
+    lines.push(
+      `  - Or add ${org.name} to the usual settings too: run \`${setup} --org ${org.id}\`,`,
+      `    sign in, then open a new ${agent.agentName} session.`,
+    );
+  }
+  lines.push(`Then a good first thing to ask there: "${firstAsk}"`);
+  return lines;
+};
+
+/**
+ * Everything is connected: say to which organization and project, and what to try first.
+ * When an organization is connected only in another configuration of the agent, say so
+ * instead of sending the agent to a new session that still could not reach it.
+ */
+export const connectedLines = (
+  agents: ConnectedAgent[],
+  firstAsk: string,
+  rerun?: string,
+): string[] => {
   const lines = ["Glassray setup: connected.", ""];
   const connected: { agentName: string; organization?: string; project?: string }[] = [];
   for (const agent of agents) {
@@ -178,6 +259,8 @@ export const connectedLines = (agents: ConnectedAgent[], firstAsk: string): stri
     places.length === 1 && connected.every((c) => c.organization && c.project)
       ? `, in ${places[0]}`
       : ": the connections are listed above";
+  const missing = unreachableHere(agents);
+  if (missing.length) return [...lines, ...unreachableLines(missing, firstAsk, rerun)];
   lines.push(
     `${FOR_AGENT} setup is finished. Run nothing else. Tell the person:`,
     `  1. Glassray is connected to ${listed(agentNames)}${where}.`,
