@@ -19,6 +19,8 @@ export interface AgentHome {
   home: string;
   /** The person's shell or a flag points here, so a failure to read it is an error. */
   asked: boolean;
+  /** The directory this process runs with (its variable, else the default): the one the running agent uses. */
+  current: boolean;
 }
 
 /** The name each agent's directories start with, in the user's home directory. */
@@ -128,14 +130,14 @@ export async function findAgentHomes(agent: Agent, search: HomeSearch = {}): Pro
       return DEFAULT_HOME;
     return real;
   };
-  const add = async (home: string, asked: boolean): Promise<void> => {
+  const add = async (home: string, asked: boolean, current = false): Promise<void> => {
     const id = await key(home);
     if (seen.has(id)) return;
     seen.add(id);
-    homes.push({ home: id === DEFAULT_HOME ? DEFAULT_HOME : home, asked });
+    homes.push({ home: id === DEFAULT_HOME ? DEFAULT_HOME : home, asked, current });
   };
 
-  await add(env[variable] || DEFAULT_HOME, true);
+  await add(env[variable] || DEFAULT_HOME, true, true);
   for (const dir of search.extra ?? []) {
     const path = resolve(dir.replace(/^~(?=$|[\\/])/, userHome));
     if (!(await stat(path).catch(() => null))?.isDirectory())

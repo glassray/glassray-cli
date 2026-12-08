@@ -403,6 +403,8 @@ interface FoundAgent {
   home: string;
   /** The agent's name, with the directory when the agent has more than one. */
   label: string;
+  /** The directory this process runs with: the one the running agent uses. */
+  current: boolean;
   version: string;
   list: ServerList;
   contextCache: ConnectionCache;
@@ -474,9 +476,12 @@ async function setupAgent(
     confirmed: false,
   };
   const errorsBefore = errors.length;
+  // With an organization to pin and no plain connection yet, the pinned one is all the agent
+  // needs: adding a plain one too would mean two connections and two sign-ins.
+  const pinOnly = !!pin && !list.servers.some((s) => !s.organizationId);
   try {
     if (existingOnly) targets.push(...list.servers.filter((s) => s.needsSignIn));
-    else targets.push(await ensureServer(host, mcpUrl, baseName));
+    else if (!pinOnly) targets.push(await ensureServer(host, mcpUrl, baseName));
   } catch (err) {
     errors.push(`${label}: ${message(err)}`);
   }
@@ -795,7 +800,7 @@ export const cmdSetup = async (ctx: Context, args: string[]): Promise<void> => {
         homes.map(({ home }) => listServers(agent, mcpUrl, home)),
       );
       return lists.flatMap((list, i): FoundAgent[] => {
-        const { home, asked } = homes[i]!;
+        const { home, asked, current } = homes[i]!;
         const label = agentLabel(agent) + (several ? ` (${homeLabel(home)})` : "");
         if (list.status === "rejected") {
           // A directory the person did not point at must not fail the whole run.
@@ -808,6 +813,7 @@ export const cmdSetup = async (ctx: Context, args: string[]): Promise<void> => {
             agent,
             home,
             label,
+            current,
             version: versionLine(at),
             list: list.value,
             contextCache: new Map(),
@@ -1062,14 +1068,20 @@ export const cmdSetup = async (ctx: Context, args: string[]): Promise<void> => {
     };
     card(lines[pending.outcome](pending.signIn, rerun));
   } else if (background && results.length) {
-    const agentsNow = results.map((result) => ({
-      label: hostOf.get(result)!.label,
-      agentName: agentLabel(hostOf.get(result)!.agent),
-      servers: result.servers,
-    }));
+    const agentsNow = results.map((result) => {
+      const host = hostOf.get(result)!;
+      return {
+        label: host.label,
+        agentName: agentLabel(host.agent),
+        servers: result.servers,
+        // The configuration this run's agent uses, as discovery matched it (CODEX_HOME=~/.codex is the default).
+        current: host.current,
+        start: agentCommand(host.agent, host.home, "").trim(),
+      };
+    });
     // "Connected" is said only when nothing failed and something works.
     if (!errors.length && agentsNow.some((agent) => agent.servers.some(isWorking))) {
-      card(connectedLines(agentsNow, FIRST_ASKS[1]!.prompt));
+      card(connectedLines(agentsNow, FIRST_ASKS[1]!.prompt, rerun));
     } else {
       card(problemLines(agentsNow, errors));
       process.exitCode = EXIT.FAILURE;

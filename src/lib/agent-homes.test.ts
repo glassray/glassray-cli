@@ -37,9 +37,9 @@ it("finds used Claude directories next to the default and in shell startup files
     ].join("\n"),
   );
   expect(await findAgentHomes("claude", { env: {}, userHome: home })).toEqual([
-    { home: "", asked: true },
-    { home: pool, asked: false },
-    { home: elsewhere, asked: false },
+    { home: "", asked: true, current: true },
+    { home: pool, asked: false, current: false },
+    { home: elsewhere, asked: false, current: false },
   ]);
 });
 
@@ -50,8 +50,8 @@ it("puts this shell's directory first and still reaches the default", async () =
   expect(
     await findAgentHomes("claude", { env: { CLAUDE_CONFIG_DIR: pool }, userHome: home }),
   ).toEqual([
-    { home: pool, asked: true },
-    { home: "", asked: false },
+    { home: pool, asked: true, current: true },
+    { home: "", asked: false, current: false },
   ]);
 });
 
@@ -66,8 +66,8 @@ it("leaves out a default that was never used, and takes a directory from a flag 
       extra: [fresh],
     }),
   ).toEqual([
-    { home: pool, asked: true },
-    { home: fresh, asked: true },
+    { home: pool, asked: true, current: true },
+    { home: fresh, asked: true, current: false },
   ]);
   await expect(
     findAgentHomes("claude", { env: {}, userHome: home, extra: [join(home, "missing")] }),
@@ -81,8 +81,8 @@ it("treats CODEX_HOME=~/.codex as the default and finds a second Codex directory
   expect(
     await findAgentHomes("codex", { env: { CODEX_HOME: join(home, ".codex") }, userHome: home }),
   ).toEqual([
-    { home: "", asked: true },
-    { home: join(home, ".codex-work"), asked: false },
+    { home: "", asked: true, current: true },
+    { home: join(home, ".codex-work"), asked: false, current: false },
   ]);
 });
 
@@ -140,8 +140,8 @@ it("keeps a directory whose configuration is there but cannot be read, so setup 
   await writeFile(join(home, ".claude-broken", ".claude.json"), "{ not json");
   await mkdir(join(home, ".claude-locked", ".claude.json"), { recursive: true });
   expect(await findAgentHomes("claude", { env: {}, userHome: home })).toEqual([
-    { home: "", asked: true },
-    { home: join(home, ".claude-broken"), asked: false },
-    { home: join(home, ".claude-locked"), asked: false },
+    { home: "", asked: true, current: true },
+    { home: join(home, ".claude-broken"), asked: false, current: false },
+    { home: join(home, ".claude-locked"), asked: false, current: false },
   ]);
 });
