@@ -156,12 +156,36 @@ interface ReachedOrg {
   name: string;
 }
 
-/** The organizations an agent configuration's working connections reach. */
+/**
+ * The organizations an agent configuration's working connections reach: the one the connection
+ * reports, else the one it is pinned to (its context lookup is optional and can come back empty).
+ */
 const reachedOrgs = (agent: ConnectedAgent): ReachedOrg[] =>
   agent.servers.flatMap((server) => {
+    if (!isWorking(server)) return [];
     const org = server.context?.organization;
-    return isWorking(server) && org ? [{ id: org.id, name: org.name || org.id }] : [];
+    if (org) return [{ id: org.id, name: org.name || org.id }];
+    return server.organizationId ? [{ id: server.organizationId, name: server.organizationId }] : [];
   });
+
+/** One shell word of a rerun command: a quoted value or a bare word. */
+const WORD = String.raw`(?:'[^']*'|\S+)`;
+
+/**
+ * The setup command that adds organization `orgId` to the usual settings, built from this run's
+ * rerun command: without its own `--org` or `--name` (a name already taken by the connection this
+ * run made), and with `--org` before any `--`, after which it would not be read as a flag. Null
+ * when the rerun cannot be repeated as text (an endpoint with credentials in it).
+ */
+export const addOrgCommand = (orgId: string, rerun?: string): string | null => {
+  if (!rerun) return `npx @glassray/cli@latest setup --org ${orgId}`;
+  if (!rerun.startsWith("npx ")) return null;
+  const separator = rerun.indexOf(" -- ");
+  const flags = separator === -1 ? rerun : rerun.slice(0, separator);
+  const rest = separator === -1 ? "" : rerun.slice(separator);
+  const kept = flags.replace(new RegExp(String.raw`\s--(?:org|name)(?:=${WORD}|\s+${WORD})`, "g"), "");
+  return `${kept} --org ${orgId}${rest}`;
+};
 
 /** One organization the configuration this run's agent uses cannot reach, and the ones that can. */
 export interface UnreachableOrg {
@@ -192,10 +216,6 @@ export const unreachableHere = (agents: ConnectedAgent[]): UnreachableOrg[] => {
 
 /** What the agent tells the person when an organization is connected only in another configuration. */
 const unreachableLines = (missing: UnreachableOrg[], firstAsk: string, rerun?: string): string[] => {
-  // A rerun that already named an organization: the one to add replaces it.
-  const setup = rerun?.startsWith("npx ")
-    ? rerun.replace(/\s--org\s+\S+/g, "")
-    : "npx @glassray/cli@latest setup";
   const lines = [
     `${FOR_AGENT} setup is finished, but the ${missing[0]!.agent.agentName} settings this session uses`,
     "cannot reach every organization above, so a new session started the usual way would not either:",
@@ -210,8 +230,11 @@ const unreachableLines = (missing: UnreachableOrg[], firstAsk: string, rerun?: s
     if (start) {
       lines.push(`  - Start ${agent.agentName} with \`${start}\`, which uses the settings that reach ${org.name}.`);
     }
+    const add = addOrgCommand(org.id, rerun);
     lines.push(
-      `  - Or add ${org.name} to the usual settings too: run \`${setup} --org ${org.id}\`,`,
+      add
+        ? `  - Or add ${org.name} to the usual settings too: run \`${add}\`,`
+        : `  - Or add ${org.name} to the usual settings too: run the same setup command as before with \`--org ${org.id}\` added,`,
       `    sign in, then open a new ${agent.agentName} session.`,
     );
   }

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  addOrgCommand,
   cloudSessionLines,
   connectedLines,
   endedLines,
@@ -210,5 +211,50 @@ describe("an organization connected only in another configuration", () => {
     expect(connectedLines(one, "Ask").join("\n")).toContain(
       "open a new Claude Code session",
     );
+  });
+
+  it("counts a working connection pinned to an organization even when its context came back empty", () => {
+    const pinned = [
+      {
+        ...splitAcrossConfigs[0]!,
+        servers: [
+          signedInto("glassray", { id: "org_aai", name: "AdvisoryAI" }),
+          { ...signedInto("glassray-test", { id: "x", name: "x" }), context: undefined, organizationId: "org_test" },
+        ],
+      },
+      splitAcrossConfigs[1]!,
+    ];
+    expect(unreachableHere(pinned)).toEqual([]);
+  });
+
+  it("says to repeat the earlier command when it cannot be written out", () => {
+    const text = connectedLines(splitAcrossConfigs, "Ask", "the same command as before").join("\n");
+    expect(text).toContain("run the same setup command as before with `--org org_test` added");
+    expect(text).not.toContain("npx @glassray/cli@latest setup --org");
+  });
+});
+
+describe("the command that adds an organization", () => {
+  it("drops the rerun's own organization and connection name, which the first connection holds", () => {
+    expect(
+      addOrgCommand("org_b", "npx @glassray/cli@latest setup --org org_a --name team --project p1"),
+    ).toBe("npx @glassray/cli@latest setup --project p1 --org org_b");
+    expect(addOrgCommand("org_b", "npx @glassray/cli@latest setup --name 'my team' --org=org_a")).toBe(
+      "npx @glassray/cli@latest setup --org org_b",
+    );
+  });
+
+  it("puts --org before a --, where it is still read as a flag", () => {
+    expect(addOrgCommand("org_b", "npx @glassray/cli@latest setup -- extra")).toBe(
+      "npx @glassray/cli@latest setup --org org_b -- extra",
+    );
+  });
+
+  it("keeps a custom endpoint and gives up on one it cannot repeat", () => {
+    expect(addOrgCommand("org_b", "npx @glassray/cli@latest setup --endpoint http://localhost:3000")).toBe(
+      "npx @glassray/cli@latest setup --endpoint http://localhost:3000 --org org_b",
+    );
+    expect(addOrgCommand("org_b", "the same command as before")).toBeNull();
+    expect(addOrgCommand("org_b")).toBe("npx @glassray/cli@latest setup --org org_b");
   });
 });

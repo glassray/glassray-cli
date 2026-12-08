@@ -1,11 +1,5 @@
 /** Register Glassray's HTTP MCP server with each installed coding agent. */
-import {
-  agentLabel,
-  HOME_VARIABLE,
-  runAgent,
-  signInToServer,
-  type Agent,
-} from "../lib/agent-process.js";
+import { agentLabel, runAgent, signInToServer, type Agent } from "../lib/agent-process.js";
 import {
   addServer,
   isOrgId,
@@ -409,6 +403,8 @@ interface FoundAgent {
   home: string;
   /** The agent's name, with the directory when the agent has more than one. */
   label: string;
+  /** The directory this process runs with: the one the running agent uses. */
+  current: boolean;
   version: string;
   list: ServerList;
   contextCache: ConnectionCache;
@@ -804,7 +800,7 @@ export const cmdSetup = async (ctx: Context, args: string[]): Promise<void> => {
         homes.map(({ home }) => listServers(agent, mcpUrl, home)),
       );
       return lists.flatMap((list, i): FoundAgent[] => {
-        const { home, asked } = homes[i]!;
+        const { home, asked, current } = homes[i]!;
         const label = agentLabel(agent) + (several ? ` (${homeLabel(home)})` : "");
         if (list.status === "rejected") {
           // A directory the person did not point at must not fail the whole run.
@@ -817,6 +813,7 @@ export const cmdSetup = async (ctx: Context, args: string[]): Promise<void> => {
             agent,
             home,
             label,
+            current,
             version: versionLine(at),
             list: list.value,
             contextCache: new Map(),
@@ -1077,8 +1074,8 @@ export const cmdSetup = async (ctx: Context, args: string[]): Promise<void> => {
         label: host.label,
         agentName: agentLabel(host.agent),
         servers: result.servers,
-        // The configuration this run's agent uses: its own variable, or the agent's default.
-        current: host.home === (process.env[HOME_VARIABLE[host.agent]] || DEFAULT_HOME),
+        // The configuration this run's agent uses, as discovery matched it (CODEX_HOME=~/.codex is the default).
+        current: host.current,
         start: agentCommand(host.agent, host.home, "").trim(),
       };
     });

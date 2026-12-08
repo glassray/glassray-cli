@@ -388,9 +388,9 @@ it("sets up every configuration directory an agent has, and leaves an unreadable
     stderr: "",
   }));
   vi.mocked(findAgentHomes).mockResolvedValueOnce([
-    { home: "", asked: true },
-    { home: pool, asked: false },
-    { home: broken, asked: false },
+    { home: "", asked: true, current: true },
+    { home: pool, asked: false, current: false },
+    { home: broken, asked: false, current: false },
   ]);
   // The default directory already has the server; the pool does not.
   const lists: Record<string, ServerList> = {
@@ -436,8 +436,8 @@ it("signs in to each configuration directory and names it in the leftover comman
     stderr: "",
   }));
   vi.mocked(findAgentHomes).mockResolvedValueOnce([
-    { home: "", asked: true },
-    { home: pool, asked: false },
+    { home: "", asked: true, current: true },
+    { home: pool, asked: false, current: false },
   ]);
   const lists: Record<string, ServerList> = {
     "": { names: new Set(), servers: [] },
@@ -500,8 +500,8 @@ it("drops a removed repo connection from the agent's other configuration directo
     stderr: "",
   }));
   vi.mocked(findAgentHomes).mockResolvedValueOnce([
-    { home: "", asked: true },
-    { home: pool, asked: false },
+    { home: "", asked: true, current: true },
+    { home: pool, asked: false, current: false },
   ]);
   vi.mocked(listServers).mockImplementation(async () =>
     removed
